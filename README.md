@@ -39,6 +39,12 @@ This compiles it, puts the binary in `~/config/non-packaged/apps/`, adds it to *
 ./install.sh --uninstall    # remove it again
 ```
 
+Or with one command, which picks the repository for the architecture by itself ([how it works](https://github.com/rainygirl/renkuos-rappmarket#install-with-one-command)):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/rainygirl/renkuos-rappmarket/main/install.sh | sh -s -- rmarkdown
+```
+
 ## Using it
 
 Open a file from **File → Open**, or pass it on the command line:

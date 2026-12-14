@@ -39,6 +39,12 @@ pkgman install rmarkdown
 ./install.sh --uninstall    # 제거
 ```
 
+또는 명령 한 줄로 설치할 수도 있습니다. 아키텍처에 맞는 저장소를 알아서 고릅니다([설명](https://github.com/rainygirl/renkuos-rappmarket/blob/main/README.ko.md)):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/rainygirl/renkuos-rappmarket/main/install.sh | sh -s -- rmarkdown
+```
+
 ## 사용법
 
 **파일 → 열기**로 열거나, 명령줄에 파일을 넘기면 됩니다.
