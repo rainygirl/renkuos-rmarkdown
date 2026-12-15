@@ -62,6 +62,7 @@ Styled: headings (`#` and underlined), bold, italic, bold italic, inline code, f
 |---|---|
 | **File → Export as HTML…** | `Alt+E`. One self-contained `.html` page in UTF-8 with its style sheet inside (light and dark). Relative image paths still work wherever the page is saved |
 | **File → Embed images in HTML** | Puts local images into the page as `data:` URIs, so the single file is all there is to send. Remembered between runs |
+| **File → Export as PDF…** | `Shift+Alt+E`. A4 pages with the fonts and images inside; see [PDF](#pdf) |
 | **View → Larger / Smaller text** | `Alt+plus` / `Alt+minus`, remembered between runs |
 | **View → Dark mode** | `Alt+D`. First run follows the desktop theme, then remembers your choice |
 | **View → Preview** | `Alt+P`. A read-only window with the document laid out: lists, quotes, aligned tables, images and rules. It follows the editor shortly after you stop typing, and scrolls with it |
@@ -76,7 +77,9 @@ CommonMark plus GitHub's tables and task lists: headings, emphasis, code spans a
 
 ### PDF
 
-There is no PDF export. Haiku has no PDF library, and RenkuOS ships no "PDF Writer" printer driver to print into (its printer add-ons are PostScript, PCL, LIPS, Gutenprint and Preview), so there is nothing to hand a PDF job to without bringing in a large dependency. Export to HTML instead; the page has print styles, so any browser that can print to PDF makes a clean one from it.
+**File → Export as PDF…** sets the document on A4 pages (20 mm margins, page numbers at the foot) and saves a PDF that needs nothing else to be read: headings, paragraphs, nested and numbered lists, task lists, quotes, code blocks, tables (with the header row repeated on each page they run onto), rules, local images and clickable links. The page is always light, whichever theme the editor is in.
+
+Haiku has no PDF library, and RenkuOS ships no "PDF Writer" printer driver to print into (its printer add-ons are PostScript, PCL, LIPS, Gutenprint and Preview), so R Markdown lays the pages out itself and writes the file with a small PDF writer of its own (`PdfWriter.cpp`, no libraries). The text is set in your plain and fixed fonts; characters they lack, such as Hangul or kana, come from a font on the system that has them (Noto Sans CJK on a stock system). The glyphs are embedded as outlines, only those the document uses, so Korean, Japanese and Chinese print the same everywhere, and the text can still be searched and copied out of the PDF.
 
 ## Building
 
@@ -86,7 +89,7 @@ tools/cross-build.sh x86      # cross builds in local RenkuOS build containers
 tools/make-hpkg.sh x86        # and the package from them
 ```
 
-The converter (`MarkdownHtml.cpp`) is plain C++98 without the Haiku kits, which is what lets it be tested anywhere; `tools/cross-build.sh gcc2` checks that everything still builds with the gcc 2.95 of a 32-bit Haiku.
+The converter (`MarkdownHtml.cpp`) and the PDF writer (`PdfWriter.cpp`) are plain C++98 without the Haiku kits, which is what lets them be tested anywhere; `tools/cross-build.sh gcc2` checks that everything still builds with the gcc 2.95 of a 32-bit Haiku.
 
 ## License
 

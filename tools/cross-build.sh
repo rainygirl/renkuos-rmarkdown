@@ -43,7 +43,9 @@ X86_GENERATED="${X86_GENERATED:-/vaio-p/work/generated.x86_gcc2h}"
 X86_SOURCE="${X86_SOURCE:-/vaio-p/work/renku}"
 
 CXXFLAGS="-O2 -Wall -Wextra -Wno-multichar -Wno-unused-parameter"
-SOURCES="RMarkdown.cpp MarkdownHtml.cpp MarkdownHtml.h"
+UNITS="RMarkdown MarkdownHtml PdfWriter PdfExport"
+SOURCES="RMarkdown.cpp MarkdownHtml.cpp MarkdownHtml.h PdfWriter.cpp PdfWriter.h
+	PdfExport.cpp PdfExport.h"
 # be: interface and app kits; tracker: BFilePanel; translation: images.
 LIBS="-lbe -ltracker -ltranslation"
 
@@ -82,9 +84,8 @@ arm64)
 			ln -sfn $P/hpkg_-haiku_devel.hpkg/contents/develop \$W/sysroot/boot/system/develop
 			SYSLIBS=\$(ls -d $G/build_packages/gcc_syslibs-*-arm64/lib | head -1)
 			CXX=\"$G/cross-tools-arm64/bin/aarch64-unknown-haiku-g++ --sysroot=\$W/sysroot\"
-			\$CXX -c RMarkdown.cpp $CXXFLAGS -o RMarkdown.o >&2
-			\$CXX -c MarkdownHtml.cpp $CXXFLAGS -o MarkdownHtml.o >&2
-			\$CXX -o RMarkdown RMarkdown.o MarkdownHtml.o -Xlinker -soname=_APP_ \
+			for f in $UNITS; do \$CXX -c \$f.cpp $CXXFLAGS -o \$f.o >&2; done
+			\$CXX -o RMarkdown *.o -Xlinker -soname=_APP_ \
 				-L$P/hpkg_-haiku.hpkg/contents/lib -L\$SYSLIBS $LIBS -lstdc++ >&2
 			tar cf - RMarkdown; cd /; rm -rf \$W" \
 		| tar xf - -C "$OUT"
@@ -96,9 +97,8 @@ x86_64)
 			set -e
 			W=/tmp/rmarkdown-cross-\$\$; mkdir -p \$W && cd \$W && tar xf -
 			CXX=\"$X64_CXX --sysroot=$X64_SYSROOT\"
-			\$CXX -c RMarkdown.cpp $CXXFLAGS -o RMarkdown.o >&2
-			\$CXX -c MarkdownHtml.cpp $CXXFLAGS -o MarkdownHtml.o >&2
-			\$CXX -o RMarkdown RMarkdown.o MarkdownHtml.o -Xlinker -soname=_APP_ \
+			for f in $UNITS; do \$CXX -c \$f.cpp $CXXFLAGS -o \$f.o >&2; done
+			\$CXX -o RMarkdown *.o -Xlinker -soname=_APP_ \
 				-L$X64_SYSROOT/boot/system/develop/lib -L$X64_SYSROOT/boot/system/lib \
 				$LIBS -lstdc++ >&2
 			tar cf - RMarkdown; cd /; rm -rf \$W" \
@@ -125,9 +125,10 @@ x86)
 			ln -sfn $P/hpkg_-haiku_x86.hpkg/contents/lib \$S/lib
 			X86DEV=$P/hpkg_-haiku_x86_devel.hpkg/contents/develop
 			CXX=\"$G/cross-tools-x86/bin/i586-pc-haiku-g++ --sysroot=\$S/../..\"
-			\$CXX -c RMarkdown.cpp $CXXFLAGS -I\$X86DEV/headers -o RMarkdown.o >&2
-			\$CXX -c MarkdownHtml.cpp $CXXFLAGS -o MarkdownHtml.o >&2
-			\$CXX -o RMarkdown RMarkdown.o MarkdownHtml.o -Xlinker -soname=_APP_ \
+			for f in $UNITS; do
+				\$CXX -c \$f.cpp $CXXFLAGS -I\$X86DEV/headers -o \$f.o >&2
+			done
+			\$CXX -o RMarkdown *.o -Xlinker -soname=_APP_ \
 				-B\$S/develop/lib/x86/ -L\$S/develop/lib/x86 \
 				-L\$W/syslibs/develop/lib/x86 -L\$W/syslibs/lib/x86 \
 				$LIBS -lstdc++ -lgcc_s >&2
@@ -153,7 +154,7 @@ gcc2)
 			for d in add-ons/graphics app interface kernel locale storage support translation; do
 				INC=\"\$INC -I$H/headers/os/\$d\"
 			done
-			for f in RMarkdown MarkdownHtml; do
+			for f in $UNITS; do
 				\$CROSS/bin/i586-pc-haiku-g++ -c \$f.cpp -O2 -Wall -Wno-multichar \
 					-march=pentium -nostdinc -DARCH_x86 \$INC -o \$f.o >&2
 			done
@@ -161,7 +162,7 @@ gcc2)
 				-Xlinker -soname=_APP_ -o RMarkdown \
 				\$O/system/glue/arch/x86/crti.o \$GCCLIB/crtbegin.o \
 				\$O/system/glue/start_dyn.o \$O/system/glue/init_term_dyn.o \
-				RMarkdown.o MarkdownHtml.o \$O/kits/libbe.so \
+				RMarkdown.o MarkdownHtml.o PdfWriter.o PdfExport.o \$O/kits/libbe.so \
 				\$O/kits/tracker/libtracker.so \$O/kits/translation/libtranslation.so \
 				\$O/system/libroot/libroot.so $G/objects/haiku/x86_gcc2/packaging/packages_build/regular/hpkg_-haiku.hpkg/contents/lib/libstdc++.r4.so \
 				\$SYSLIBS/libgcc.a \$GCCLIB/crtend.o \$O/system/glue/arch/x86/crtn.o >&2

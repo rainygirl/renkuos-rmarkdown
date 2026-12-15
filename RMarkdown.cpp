@@ -59,6 +59,7 @@
 #include <sys/stat.h>
 
 #include "MarkdownHtml.h"
+#include "PdfExport.h"
 
 
 static const char* const kAppSignature = "application/x-vnd.RMarkdown";
@@ -79,6 +80,8 @@ static const uint32 kMsgTheme		= 'thme';
 static const uint32 kMsgExportHtml		= 'xhtm';
 static const uint32 kMsgExportHtmlTo	= 'xhto';
 static const uint32 kMsgEmbedImages		= 'xemb';
+static const uint32 kMsgExportPdf		= 'xpdf';
+static const uint32 kMsgExportPdfTo		= 'xpdt';
 static const uint32 kMsgTogglePreview	= 'pvtg';
 static const uint32 kMsgPreviewBrowser	= 'pvbr';
 static const uint32 kMsgPreviewUpdate	= 'pvup';
@@ -121,6 +124,7 @@ enum string_id {
 	kStrCannotOpen, kStrCannotSave, kStrModified, kStrStatusFmt,
 	kStrExportHtml, kStrEmbedImages, kStrExportPanel, kStrCannotExport,
 	kStrPreview, kStrPreviewBrowser, kStrImage, kStrImageMissing,
+	kStrExportPdf, kStrExportPdfPanel,
 	kStringCount
 };
 
@@ -134,7 +138,8 @@ static const char* const kStringsEn[kStringCount] = {
 	"%s%s   %" B_PRId32 " words   %" B_PRId32 " characters",
 	"Export as HTML" B_UTF8_ELLIPSIS, "Embed images in HTML",
 	"Export as HTML", "Could not export: ",
-	"Preview", "Preview in browser", "image", "not found"
+	"Preview", "Preview in browser", "image", "not found",
+	"Export as PDF" B_UTF8_ELLIPSIS, "Export as PDF"
 };
 
 static const char* const kStringsKo[kStringCount] = {
@@ -146,7 +151,8 @@ static const char* const kStringsKo[kStringCount] = {
 	"%s%s   단어 %" B_PRId32 "개   글자 %" B_PRId32 "자",
 	"HTML로 내보내기...", "HTML에 이미지 포함",
 	"HTML로 내보내기", "내보낼 수 없습니다: ",
-	"미리 보기", "브라우저에서 미리 보기", "이미지", "찾을 수 없음"
+	"미리 보기", "브라우저에서 미리 보기", "이미지", "찾을 수 없음",
+	"PDF로 내보내기...", "PDF로 내보내기"
 };
 
 static const char* const* sStrings = kStringsEn;
@@ -2788,6 +2794,10 @@ private:
 			BString			_DocumentName() const;
 			status_t		_WriteHtml(const char* path, bool forBrowser);
 			void			_ExportHtml(const char* path);
+			void			_ExportPdf(const char* path);
+			void			_ShowExportPanel(BFilePanel*& panel,
+								uint32 what, const char* title,
+								const char* extension);
 			void			_PreviewInBrowser();
 			void			_TogglePreview();
 			void			_UpdatePreview();
@@ -2800,6 +2810,7 @@ private:
 			BFilePanel*		fOpenPanel;
 			BFilePanel*		fSavePanel;
 			BFilePanel*		fExportPanel;
+			BFilePanel*		fPdfPanel;
 			BMessageRunner*	fRestyleRunner;
 			PreviewWindow*	fPreview;
 			bool			fPreviewShown;
@@ -2815,6 +2826,7 @@ private:
 			BMenuItem*		fSaveAsItem;
 			BMenuItem*		fExportItem;
 			BMenuItem*		fEmbedItem;
+			BMenuItem*		fPdfItem;
 			BMenuItem*		fQuitItem;
 			BMenuItem*		fBiggerItem;
 			BMenuItem*		fSmallerItem;
@@ -2835,6 +2847,7 @@ EditorWindow::EditorWindow()
 	fOpenPanel(NULL),
 	fSavePanel(NULL),
 	fExportPanel(NULL),
+	fPdfPanel(NULL),
 	fRestyleRunner(NULL),
 	fPreview(NULL),
 	fPreviewShown(false),
@@ -2859,6 +2872,9 @@ EditorWindow::EditorWindow()
 	fFileMenu->AddItem(fEmbedItem
 		= new BMenuItem(T(kStrEmbedImages), new BMessage(kMsgEmbedImages)));
 	fEmbedItem->SetMarked(sEmbedImages);
+	fFileMenu->AddItem(fPdfItem
+		= new BMenuItem(T(kStrExportPdf), new BMessage(kMsgExportPdf), 'E',
+			B_SHIFT_KEY));
 	fFileMenu->AddSeparatorItem();
 	fFileMenu->AddItem(fQuitItem
 		= new BMenuItem(T(kStrQuit), new BMessage(B_QUIT_REQUESTED), 'Q'));
@@ -3105,6 +3121,7 @@ EditorWindow::_ApplyLanguage(bool korean)
 	fSaveAsItem->SetLabel(T(kStrSaveAs));
 	fExportItem->SetLabel(T(kStrExportHtml));
 	fEmbedItem->SetLabel(T(kStrEmbedImages));
+	fPdfItem->SetLabel(T(kStrExportPdf));
 	fQuitItem->SetLabel(T(kStrQuit));
 
 	fViewMenu->Superitem()->SetLabel(T(kStrView));
@@ -3172,6 +3189,57 @@ void
 EditorWindow::_ExportHtml(const char* path)
 {
 	status_t status = _WriteHtml(path, false);
+	if (status == B_OK)
+		return;
+
+	BString message(T(kStrCannotExport));
+	message << strerror(status);
+	BAlert* alert = new BAlert("R Markdown", message.String(), "OK");
+	alert->SetFlags(alert->Flags() | B_CLOSE_ON_ESCAPE);
+	alert->Go(NULL);
+}
+
+
+void
+EditorWindow::_ShowExportPanel(BFilePanel*& panel, uint32 what,
+	const char* title, const char* extension)
+{
+	if (panel == NULL) {
+		panel = new BFilePanel(B_SAVE_PANEL, new BMessenger(this), NULL, 0,
+			false, new BMessage(what));
+	}
+	BString name = fPath.Length() > 0 ? _DocumentName()
+		: BString(T(kStrUntitled));
+	int32 dot = name.FindLast('.');
+	if (dot > 0)
+		name.Truncate(dot);
+	name << extension;
+
+	panel->Window()->SetTitle(title);
+	if (fPath.Length() > 0)
+		panel->SetPanelDirectory(directory_of(fPath).String());
+	panel->SetSaveText(name.String());
+	panel->Show();
+}
+
+
+// A4 pages with the fonts embedded; see PdfExport.cpp.
+void
+EditorWindow::_ExportPdf(const char* path)
+{
+	BString name = _DocumentName();
+	BString directory = directory_of(fPath);
+	const char* text = fText->Text();
+	int32 length = fText->TextLength();
+
+	pdf_export_options options;
+	options.title = name.String();
+	options.directory = directory.String();
+	options.language = md_guess_language(text, length);
+	options.imageWord = T(kStrImage);
+	options.missingWord = T(kStrImageMissing);
+
+	status_t status = pdf_export(text, length, path, options);
 	if (status == B_OK)
 		return;
 
@@ -3433,40 +3501,35 @@ EditorWindow::MessageReceived(BMessage* message)
 		}
 
 		case kMsgExportHtml:
-		{
-			if (fExportPanel == NULL) {
-				fExportPanel = new BFilePanel(B_SAVE_PANEL,
-					new BMessenger(this), NULL, 0, false,
-					new BMessage(kMsgExportHtmlTo));
-			}
-			BString name = fPath.Length() > 0 ? _DocumentName()
-				: BString(T(kStrUntitled));
-			int32 dot = name.FindLast('.');
-			if (dot > 0)
-				name.Truncate(dot);
-			name << ".html";
-
-			fExportPanel->Window()->SetTitle(T(kStrExportPanel));
-			if (fPath.Length() > 0)
-				fExportPanel->SetPanelDirectory(directory_of(fPath).String());
-			fExportPanel->SetSaveText(name.String());
-			fExportPanel->Show();
+			_ShowExportPanel(fExportPanel, kMsgExportHtmlTo,
+				T(kStrExportPanel), ".html");
 			break;
-		}
+
+		case kMsgExportPdf:
+			_ShowExportPanel(fPdfPanel, kMsgExportPdfTo,
+				T(kStrExportPdfPanel), ".pdf");
+			break;
 
 		case kMsgExportHtmlTo:
+		case kMsgExportPdfTo:
 		{
+			// From the save panel, or with a "path" from a script.
 			const char* target = NULL;
 			entry_ref directory;
 			const char* name = NULL;
+			BPath path;
 			if (message->FindString("path", &target) == B_OK)
-				_ExportHtml(target);
+				path.SetTo(target);
 			else if (message->FindRef("directory", &directory) == B_OK
 				&& message->FindString("name", &name) == B_OK) {
-				BPath path(&directory);
+				path.SetTo(&directory);
 				path.Append(name);
+			} else
+				break;
+			if (message->what == kMsgExportPdfTo)
+				_ExportPdf(path.Path());
+			else
 				_ExportHtml(path.Path());
-			}
 			break;
 		}
 

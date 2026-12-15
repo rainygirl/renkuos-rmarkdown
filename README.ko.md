@@ -62,6 +62,7 @@ curl -fsSL https://raw.githubusercontent.com/rainygirl/renkuos-rappmarket/main/i
 |---|---|
 | **파일 → HTML로 내보내기...** | `Alt+E`. 스타일시트(라이트·다크)를 안에 담은 UTF-8 `.html` 파일 하나로 저장합니다. 어느 폴더에 저장해도 상대 경로 이미지가 그대로 보입니다 |
 | **파일 → HTML에 이미지 포함** | 로컬 이미지를 `data:` URI로 페이지 안에 넣어, 파일 하나만 보내면 되게 합니다. 다음 실행에도 유지됩니다 |
+| **파일 → PDF로 내보내기...** | `Shift+Alt+E`. 글꼴과 이미지를 안에 담은 A4 PDF로 저장합니다. 아래 [PDF](#pdf)를 보세요 |
 | **보기 → 글자 크게 / 작게** | `Alt+plus` / `Alt+minus`, 다음 실행에도 유지됩니다 |
 | **보기 → 다크 모드** | `Alt+D`. 처음에는 데스크톱 테마를 따르고 이후 선택을 기억합니다 |
 | **보기 → 미리 보기** | `Alt+P`. 목록, 인용, 열을 맞춘 표, 이미지, 구분선을 렌더링한 읽기 전용 창입니다. 입력을 멈추면 곧 편집기를 따라 갱신되고 스크롤도 함께 움직입니다 |
@@ -76,7 +77,9 @@ CommonMark와 GitHub의 표·할 일 목록을 지원합니다. 제목, 강조, 
 
 ### PDF
 
-PDF 내보내기는 없습니다. Haiku에는 PDF 라이브러리가 없고, RenkuOS에는 인쇄해 넣을 "PDF Writer" 프린터 드라이버도 들어 있지 않습니다(프린터 애드온은 PostScript, PCL, LIPS, Gutenprint, Preview뿐입니다). 큰 의존성을 들이지 않고는 PDF를 만들 방법이 없어 HTML 내보내기만 제공합니다. 페이지에 인쇄용 스타일이 들어 있으므로, PDF로 인쇄할 수 있는 브라우저에서 열면 깔끔한 PDF를 만들 수 있습니다.
+**파일 → PDF로 내보내기...**는 문서를 A4 쪽(여백 20mm, 아래쪽에 쪽 번호)으로 짜서, 다른 것 없이 그대로 읽히는 PDF로 저장합니다. 제목, 문단, 중첩·번호 목록, 할 일 목록, 인용, 코드 블록, 표(쪽이 넘어가면 머리 행을 다시 찍습니다), 구분선, 로컬 이미지, 누를 수 있는 링크가 들어갑니다. 편집기가 다크 모드여도 PDF는 늘 밝은 바탕입니다.
+
+Haiku에는 PDF 라이브러리가 없고, RenkuOS에는 인쇄해 넣을 "PDF Writer" 프린터 드라이버도 들어 있지 않습니다(프린터 애드온은 PostScript, PCL, LIPS, Gutenprint, Preview뿐입니다). 그래서 R Markdown이 쪽을 직접 짜고, 라이브러리 없이 자체 PDF 작성기(`PdfWriter.cpp`)로 파일을 씁니다. 본문은 시스템의 기본 글꼴과 고정폭 글꼴로 짜고, 그 글꼴에 없는 한글·가나 같은 글자는 시스템에서 그 글자를 가진 글꼴(기본 설치에서는 Noto Sans CJK)에서 가져옵니다. 문서에 쓰인 글자의 윤곽선만 PDF에 넣으므로 한국어·일본어·중국어가 어디서나 똑같이 보이고, PDF 안의 글자를 검색하거나 복사할 수도 있습니다.
 
 ## 빌드
 
@@ -86,7 +89,7 @@ tools/cross-build.sh x86      # 로컬 RenkuOS 빌드 컨테이너에서 크로�
 tools/make-hpkg.sh x86        # 그 결과로 패키지 만들기
 ```
 
-변환기(`MarkdownHtml.cpp`)는 Haiku 키트를 쓰지 않는 순수 C++98이라 어디서나 테스트할 수 있습니다. `tools/cross-build.sh gcc2`로 32비트 Haiku의 gcc 2.95에서도 빌드되는지 확인합니다.
+변환기(`MarkdownHtml.cpp`)와 PDF 작성기(`PdfWriter.cpp`)는 Haiku 키트를 쓰지 않는 순수 C++98이라 어디서나 테스트할 수 있습니다. `tools/cross-build.sh gcc2`로 32비트 Haiku의 gcc 2.95에서도 빌드되는지 확인합니다.
 
 ## 라이선스
 
