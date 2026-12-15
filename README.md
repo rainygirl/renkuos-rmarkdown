@@ -53,15 +53,40 @@ Open a file from **File → Open**, or pass it on the command line:
 "R Markdown" notes.md
 ```
 
-Styled: three heading levels, bold, italic, bold italic, inline code, fenced code blocks, block quotes, bulleted and numbered lists, links, horizontal rules.
+Styled: headings (`#` and underlined), bold, italic, bold italic, inline code, fenced code blocks, block quotes, bulleted, numbered and task lists, links, images, horizontal rules and GitHub tables.
+
+- **Tables** are set in the fixed-width font with the pipes and the `|---|` row dimmed, so a table typed with its columns lined up stays lined up.
+- **Image links** get a thumbnail in a strip on the right, beside the line, with the image's size under it (or "not found"). The text itself is never touched. Images are decoded by the Translation Kit on a thread of their own, so a large photo does not hold up typing. Relative paths are taken from the document's folder; web images are not fetched.
 
 | Menu | |
 |---|---|
+| **File → Export as HTML…** | `Alt+E`. One self-contained `.html` page in UTF-8 with its style sheet inside (light and dark). Relative image paths still work wherever the page is saved |
+| **File → Embed images in HTML** | Puts local images into the page as `data:` URIs, so the single file is all there is to send. Remembered between runs |
 | **View → Larger / Smaller text** | `Alt+plus` / `Alt+minus`, remembered between runs |
 | **View → Dark mode** | `Alt+D`. First run follows the desktop theme, then remembers your choice |
+| **View → Preview** | `Alt+P`. A read-only window with the document laid out: lists, quotes, aligned tables, images and rules. It follows the editor shortly after you stop typing, and scrolls with it |
+| **View → Preview in browser** | `Shift+Alt+P`. Writes the page to the temporary folder and opens it in the web browser |
 | **Language** | English or Korean; starts in the system language |
 
 Korean and other input-method text entry works normally.
+
+### What the export understands
+
+CommonMark plus GitHub's tables and task lists: headings, emphasis, code spans and blocks (fenced or indented), nested and loose lists, block quotes, links, autolinks, images, rules, hard line breaks and the common `&entities;`. Emphasis next to Korean, Japanese or Chinese text works even where CommonMark would leave the asterisks, as in `**강조.**뒤`. Raw HTML in a document is shown as text, not passed into the page, and `javascript:` links are dropped. Reference-style links (`[text][ref]`) and footnotes are not supported.
+
+### PDF
+
+There is no PDF export. Haiku has no PDF library, and RenkuOS ships no "PDF Writer" printer driver to print into (its printer add-ons are PostScript, PCL, LIPS, Gutenprint and Preview), so there is nothing to hand a PDF job to without bringing in a large dependency. Export to HTML instead; the page has print styles, so any browser that can print to PDF makes a clean one from it.
+
+## Building
+
+```sh
+tests/run.sh                  # the converter's tests, on any host with a C++ compiler
+tools/cross-build.sh x86      # cross builds in local RenkuOS build containers
+tools/make-hpkg.sh x86        # and the package from them
+```
+
+The converter (`MarkdownHtml.cpp`) is plain C++98 without the Haiku kits, which is what lets it be tested anywhere; `tools/cross-build.sh gcc2` checks that everything still builds with the gcc 2.95 of a 32-bit Haiku.
 
 ## License
 
