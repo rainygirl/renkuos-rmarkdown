@@ -43,9 +43,9 @@ X86_GENERATED="${X86_GENERATED:-/vaio-p/work/generated.x86_gcc2h}"
 X86_SOURCE="${X86_SOURCE:-/vaio-p/work/renku}"
 
 CXXFLAGS="-O2 -Wall -Wextra -Wno-multichar -Wno-unused-parameter"
-UNITS="RMarkdown MarkdownHtml PdfWriter PdfExport FontFile"
+UNITS="RMarkdown MarkdownHtml PdfWriter PdfExport FontFile FontFileCff"
 SOURCES="RMarkdown.cpp MarkdownHtml.cpp MarkdownHtml.h PdfWriter.cpp PdfWriter.h
-	PdfExport.cpp PdfExport.h FontFile.cpp FontFile.h"
+	PdfExport.cpp PdfExport.h FontFile.cpp FontFile.h FontFileCff.cpp"
 # be: interface and app kits; tracker: BFilePanel; translation: images.
 LIBS="-lbe -ltracker -ltranslation"
 
@@ -162,7 +162,7 @@ gcc2)
 				-Xlinker -soname=_APP_ -o RMarkdown \
 				\$O/system/glue/arch/x86/crti.o \$GCCLIB/crtbegin.o \
 				\$O/system/glue/start_dyn.o \$O/system/glue/init_term_dyn.o \
-				RMarkdown.o MarkdownHtml.o PdfWriter.o PdfExport.o FontFile.o \$O/kits/libbe.so \
+				RMarkdown.o MarkdownHtml.o PdfWriter.o PdfExport.o FontFile.o FontFileCff.o \$O/kits/libbe.so \
 				\$O/kits/tracker/libtracker.so \$O/kits/translation/libtranslation.so \
 				\$O/system/libroot/libroot.so $G/objects/haiku/x86_gcc2/packaging/packages_build/regular/hpkg_-haiku.hpkg/contents/lib/libstdc++.r4.so \
 				\$SYSLIBS/libgcc.a \$GCCLIB/crtend.o \$O/system/glue/arch/x86/crtn.o >&2

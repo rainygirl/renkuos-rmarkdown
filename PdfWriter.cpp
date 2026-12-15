@@ -280,6 +280,7 @@ struct PdfDocument::resource {
 	pdf_font_info	info;
 	char*			name;
 	MdBuffer*		program;
+	bool			cff;		// program is CFF, not TrueType
 };
 
 struct PdfDocument::image {
@@ -515,10 +516,12 @@ PdfDocument::CountFontGlyphs(int font) const
 
 
 void
-PdfDocument::SetFontProgram(int font, const void* data, size_t length)
+PdfDocument::SetFontProgram(int font, const void* data, size_t length,
+	bool cff)
 {
 	if (font < 0 || font >= fResourceCount || fResources[font].type3)
 		return;
+	fResources[font].cff = cff;
 	fResources[font].program->Clear();
 	fResources[font].program->Append((const char*)data, length);
 }
@@ -959,8 +962,9 @@ PdfDocument::_WriteType3(MdBuffer& out, int index, int fontObject,
 }
 
 
-// A Type 0 font (fontObject) over a CIDFontType2, with its descriptor, the
-// font program and the ToUnicode map in the four objects from firstObject.
+// A Type 0 font (fontObject) over a CIDFontType2 (TrueType) or CIDFontType0
+// (CFF), with its descriptor, the font program and the ToUnicode map in the
+// four objects after it.
 void
 PdfDocument::_WriteTrueType(MdBuffer& out, int index, int fontObject)
 {
@@ -970,6 +974,7 @@ PdfDocument::_WriteTrueType(MdBuffer& out, int index, int fontObject)
 	int programObject = fontObject + 3;
 	int unicodeObject = fontObject + 4;
 	bool embedded = font.program->Length() > 0;
+	bool cff = embedded && font.cff;
 
 	// A subset is named with six capital letters in front, different for a
 	// different set of glyphs.
@@ -997,7 +1002,8 @@ PdfDocument::_WriteTrueType(MdBuffer& out, int index, int fontObject)
 	out.Append(" >>\nendobj\n");
 
 	_Begin(out, cidObject);
-	out.Append("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /");
+	out.Append(cff ? "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /"
+		: "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /");
 	out.Append(name.String());
 	out.Append(" /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity)"
 		" /Supplement 0 >> /FontDescriptor ");
@@ -1011,7 +1017,8 @@ PdfDocument::_WriteTrueType(MdBuffer& out, int index, int fontObject)
 		}
 		out.Append("]]");
 	}
-	out.Append(" /CIDToGIDMap /Identity >>\nendobj\n");
+	// A CFF font's CIDs are its own (its charset is the identity).
+	out.Append(cff ? " >>\nendobj\n" : " /CIDToGIDMap /Identity >>\nendobj\n");
 
 	const pdf_font_info& info = font.info;
 	// Symbolic (4): a CID font's glyphs are not in the standard Latin set.
@@ -1045,15 +1052,19 @@ PdfDocument::_WriteTrueType(MdBuffer& out, int index, int fontObject)
 	out.AppendInt(10 + 220 * (weight - 50) / 900 > 10
 		? 10 + 220 * (weight - 50) / 900 : 10);
 	if (embedded) {
-		out.Append(" /FontFile2 ");
+		out.Append(cff ? " /FontFile3 " : " /FontFile2 ");
 		append_reference(out, programObject);
 	}
 	out.Append(" >>\nendobj\n");
 
 	if (embedded) {
 		MdBuffer dictionary;
-		dictionary.Append("/Length1 ");
-		dictionary.AppendInt((long)font.program->Length());
+		if (cff)
+			dictionary.Append("/Subtype /CIDFontType0C");
+		else {
+			dictionary.Append("/Length1 ");
+			dictionary.AppendInt((long)font.program->Length());
+		}
 		_Stream(out, programObject, dictionary.String(),
 			font.program->String(), font.program->Length(), true);
 	} else {

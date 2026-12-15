@@ -4,16 +4,19 @@
  *
  * Text is drawn in two kinds of font:
  *
- *  - TrueType fonts embedded as files: a Type 0 font over a CIDFontType2
- *    whose program is a subset of the system's font file holding only the
- *    glyphs the document uses (FontFile.cpp cuts it down). Character codes
- *    are two bytes and are the subset's glyph numbers (Identity-H with an
- *    identity CIDToGIDMap). This is real text, drawn by the reader's own
- *    font engine with the font's hinting.
- *  - Type 3 fonts, for glyphs whose font cannot be embedded that way (CFF
- *    and variable fonts, such as Noto Sans CJK, or app_server's synthetic
- *    bold and italic). Their glyphs are the system's outlines passed in as
- *    PDF path operators, 256 to a font.
+ *  - Font files embedded as themselves: a Type 0 font over a CIDFontType2
+ *    (TrueType) or a CIDFontType0 (CFF, FontFile3 /CIDFontType0C) whose
+ *    program is a subset of the system's font file holding only the glyphs
+ *    the document uses (FontFile.cpp cuts it down; a variable CFF2 font
+ *    such as Noto Sans CJK comes out as TrueType at the instance
+ *    app_server draws). Character codes are two bytes and are the subset's
+ *    glyph numbers (Identity-H, with an identity CIDToGIDMap for
+ *    TrueType). This is real text, drawn by the reader's own font engine.
+ *  - Type 3 fonts, for glyphs whose font cannot be embedded that way
+ *    (app_server's synthetic bold and italic, variable TrueType fonts, or
+ *    a font file that turns out not to be one FontFile can cut down).
+ *    Their glyphs are the system's outlines passed in as PDF path
+ *    operators, 256 to a font.
  *
  * Every font carries a ToUnicode map, so text of either kind can be
  * searched and copied out, Korean and Japanese included.
@@ -42,7 +45,7 @@ void pdf_deflate(const void* data, size_t length, MdBuffer& out);
 void pdf_number(MdBuffer& out, double value, int decimals = 2);
 
 
-// What a TrueType font's descriptor says about it; lengths in 1/1000 em.
+// What an embedded font's descriptor says about it; lengths in 1/1000 em.
 struct pdf_font_info {
 	const char*		name;			// PostScript name, without subset tag
 	double			ascent;
@@ -75,21 +78,22 @@ public:
 			void			SetGlyphOutline(int glyph, const char* path,
 								double minX, double minY, double maxX,
 								double maxY);
-	// Embedded TrueType fonts: AddFont() returns the font's number. Its
-	// glyphs are numbered 1, 2, ... in the order they are added (the CIDs);
-	// the program set at the end must have glyph i for CID i, and glyph 0
-	// for .notdef. A font left without a program is written without one.
+	// Embedded fonts: AddFont() returns the font's number. Its glyphs are
+	// numbered 1, 2, ... in the order they are added (the CIDs); the
+	// program set at the end must have glyph i for CID i, and glyph 0 for
+	// .notdef: a TrueType font, or with cff a bare CID-keyed CFF font. A
+	// font left without a program is written without one.
 			int				AddFont(const pdf_font_info& info);
 			int				AddFontGlyph(int font, unsigned int unicode,
 								double advance);
 			int				CountFontGlyphs(int font) const;
 			void			SetFontProgram(int font, const void* data,
-								size_t length);
+								size_t length, bool cff = false);
 
 			int				CountGlyphs() const { return fGlyphCount; }
 			double			GlyphAdvance(int glyph) const;
 	// The font resource a glyph is drawn with (/F<n>), and its code in
-	// that font as hex digits (two for Type 3, four for TrueType).
+	// that font as hex digits (two for Type 3, four for embedded fonts).
 			int				GlyphResource(int glyph) const;
 			void			AppendGlyphCode(MdBuffer& out, int glyph) const;
 

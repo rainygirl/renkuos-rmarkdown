@@ -1,13 +1,19 @@
 /*
  * FontFile -- reads TrueType and OpenType font files (.ttf, .otf, .ttc) and
- * cuts TrueType ones down to the glyphs a document uses, for the PDF export.
- * Kept free of the Haiku kits like PdfWriter, so the tests run it anywhere.
+ * cuts them down to the glyphs a document uses, for the PDF export. Kept
+ * free of the Haiku kits like PdfWriter, so the tests run it anywhere.
  *
  * Only what the export needs: a face's names and style, its character map
- * and advances, and a subset of a 'glyf' font whose glyph i is the i-th
- * glyph asked for, which is what a PDF CIDFontType2 with an identity
- * CIDToGIDMap wants. CFF and CFF2 outlines are recognized but not cut
- * down; the export draws those glyphs another way.
+ * and advances, and a subset whose glyph i is the i-th glyph asked for:
+ *
+ *  - from a 'glyf' font, a TrueType font, for a PDF CIDFontType2 with an
+ *    identity CIDToGIDMap;
+ *  - from a 'CFF ' font, a bare CID-keyed CFF font whose CID i is glyph
+ *    i, for a PDF CIDFontType0 (FontFile3 /CIDFontType0C), its
+ *    subroutines written out in place;
+ *  - from a variable 'CFF2' font (Noto Sans CJK VF), the glyphs at one of
+ *    its named instances (SetInstance) or at its default, as a TrueType
+ *    font like the first kind. (FontFileCff.cpp)
  *
  * The file is read a table at a time, never whole: a CJK font can be tens
  * of megabytes, and only its directory, a few small tables and the glyphs
@@ -50,6 +56,18 @@ public:
 			bool			IsBold() const;
 			bool			IsItalic() const;
 			bool			IsFixedPitch() const;
+	// 'CFF ' or 'CFF2' outlines.
+			bool			HasCffOutlines() const;
+
+	// A variable font's named instances ('fvar'), by their style names
+	// ("Regular", "Bold"). SetInstance(-1) goes back to the default; the
+	// weight then is the instance's.
+			int				CountInstances();
+			bool			GetInstanceName(int index, MdBuffer& out);
+			bool			SetInstance(int index);
+			int				Instance() const { return fInstance; }
+	// Name 6, or for an instance its own PostScript name.
+			bool			GetPostScriptName(MdBuffer& out);
 
 	// Metrics, in font units.
 			int				UnitsPerEm() const { return fUnitsPerEm; }
@@ -66,9 +84,17 @@ public:
 			int				GlyphFor(unsigned int unicode);
 			int				Advance(int glyph);
 
-	// A TrueType font with glyphs[i] as its glyph i, glyphs[0] normally 0
-	// (.notdef). Composite glyphs bring the glyphs they are built from
-	// along, numbered after the ones asked for. Keeps the hinting programs.
+	// Whether Subset() can be expected to work: a static TrueType font, or
+	// a CFF or CFF2 one in 1/1000 em; and whether it makes a CFF font
+	// (from CFF) rather than a TrueType one.
+			bool			CanSubset();
+			bool			SubsetIsCff() const;
+
+	// A font with glyphs[i] as its glyph i, glyphs[0] normally 0
+	// (.notdef). TrueType: composite glyphs bring the glyphs they are built
+	// from along, numbered after the ones asked for; the hinting programs
+	// are kept. CFF: a CID-keyed CFF with CID i = glyph i. CFF2: TrueType
+	// at the instance, with the source's advances.
 			bool			Subset(const int* glyphs, int count,
 								MdBuffer& out);
 
@@ -90,6 +116,19 @@ private:
 			bool			_LoadMetrics();
 			bool			_GlyphRange(int glyph, unsigned long& offset,
 								unsigned long& length);
+			bool			_SubsetTrueType(const int* glyphs, int count,
+								MdBuffer& out);
+			bool			_WriteTrueType(MdBuffer& head, MdBuffer& hhea,
+								MdBuffer& maxp, MdBuffer& hmtx,
+								MdBuffer& loca, MdBuffer& glyf,
+								MdBuffer& out);
+			void			_ResetAxes();
+			bool			_LoadAxes();
+			double			_Normalize(int axis, double value);
+			bool			_SubsetCff(const int* glyphs, int count,
+								MdBuffer& out, bool checkOnly);
+
+	friend struct cff_reader;
 
 			FILE*			fFile;
 			const unsigned char* fMemory;
@@ -123,6 +162,20 @@ private:
 			bool			fMetricsLoaded;
 			MdBuffer		fLocations;		// loca
 			bool			fLocationsLoaded;
+
+	enum { kMaxAxes = 16 };
+	struct axis {
+		unsigned long	tag;
+		double			minimum;
+		double			normal;		// the default
+		double			maximum;
+	};
+			axis			fAxes[kMaxAxes];
+			int				fAxisCount;		// -1 before 'fvar' is read
+			int				fInstanceCount;
+			int				fInstance;
+			double			fCoordinates[kMaxAxes];	// normalized, avar'd
+			int				fDefaultWeight;
 };
 
 #endif	// FONT_FILE_H

@@ -6,6 +6,7 @@
 
 #include "FontFile.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -188,6 +189,7 @@ FontFile::Close()
 	fMetricsLoaded = false;
 	fLocations.Clear();
 	fLocationsLoaded = false;
+	_ResetAxes();
 }
 
 
@@ -333,6 +335,7 @@ FontFile::SelectFace(int index)
 	fMetricsLoaded = false;
 	fLocations.Clear();
 	fLocationsLoaded = false;
+	_ResetAxes();
 
 	unsigned long base = fFaceOffsets[index];
 	unsigned char header[12];
@@ -411,6 +414,7 @@ FontFile::SelectFace(int index)
 			: angle / 65536.0;
 		fFixedPitch = u32(p + 12) != 0;
 	}
+	fDefaultWeight = fWeight;
 	return true;
 }
 
@@ -488,6 +492,13 @@ FontFile::HasTrueTypeOutlines() const
 	return HasTable("glyf") && HasTable("loca") && HasTable("hmtx")
 		&& HasTable("hhea") && HasTable("maxp")
 		&& (fLocaFormat == 0 || fLocaFormat == 1) && fGlyphCount > 0;
+}
+
+
+bool
+FontFile::HasCffOutlines() const
+{
+	return HasTable("CFF ") || HasTable("CFF2");
 }
 
 
@@ -712,6 +723,228 @@ FontFile::_GlyphRange(int glyph, unsigned long& offset, unsigned long& length)
 }
 
 
+// #pragma mark - variable fonts
+
+
+static double
+fixed_value(const unsigned char* p)
+{
+	unsigned long value = u32(p);
+	return value >= 0x80000000UL
+		? -((double)(0xffffffffUL - value) + 1) / 65536.0
+		: value / 65536.0;
+}
+
+
+// To the 2.14 precision 'fvar' and 'avar' work in.
+static double
+to_f2dot14(double value)
+{
+	return floor(value * 16384.0 + 0.5) / 16384.0;
+}
+
+
+void
+FontFile::_ResetAxes()
+{
+	fAxisCount = -1;
+	fInstanceCount = 0;
+	fInstance = -1;
+	for (int i = 0; i < kMaxAxes; i++)
+		fCoordinates[i] = 0;
+}
+
+
+bool
+FontFile::_LoadAxes()
+{
+	if (fAxisCount >= 0)
+		return fAxisCount > 0;
+	fAxisCount = 0;
+	fInstanceCount = 0;
+
+	MdBuffer data;
+	if (!_ReadTable("fvar", data) || data.Length() < 16)
+		return false;
+	const unsigned char* p = (const unsigned char*)data.String();
+	size_t axes = u16(p + 4);
+	int axisCount = u16(p + 8);
+	size_t axisSize = u16(p + 10);
+	int instanceCount = u16(p + 12);
+	size_t instanceSize = u16(p + 14);
+	if (axisCount == 0 || axisCount > kMaxAxes || axisSize < 20
+		|| instanceSize < 4 + (size_t)axisCount * 4
+		|| axes + axisCount * axisSize + instanceCount * instanceSize
+			> data.Length()) {
+		return false;
+	}
+	for (int i = 0; i < axisCount; i++) {
+		const unsigned char* a = p + axes + i * axisSize;
+		fAxes[i].tag = u32(a);
+		fAxes[i].minimum = fixed_value(a + 4);
+		fAxes[i].normal = fixed_value(a + 8);
+		fAxes[i].maximum = fixed_value(a + 12);
+		if (fAxes[i].minimum > fAxes[i].normal
+			|| fAxes[i].normal > fAxes[i].maximum) {
+			return false;
+		}
+	}
+	fAxisCount = axisCount;
+	fInstanceCount = instanceCount;
+	return true;
+}
+
+
+// A user coordinate on an axis to the normalized one in [-1, 1], through
+// the 'avar' map when there is one.
+double
+FontFile::_Normalize(int index, double value)
+{
+	const axis& a = fAxes[index];
+	if (value < a.minimum)
+		value = a.minimum;
+	if (value > a.maximum)
+		value = a.maximum;
+	double n = 0;
+	if (value < a.normal)
+		n = -(a.normal - value) / (a.normal - a.minimum);
+	else if (value > a.normal)
+		n = (value - a.normal) / (a.maximum - a.normal);
+	n = to_f2dot14(n);
+
+	MdBuffer data;
+	if (!_ReadTable("avar", data) || data.Length() < 8)
+		return n;
+	const unsigned char* p = (const unsigned char*)data.String();
+	size_t length = data.Length();
+	if (u16(p) != 1 || u16(p + 6) != (unsigned int)fAxisCount)
+		return n;
+	size_t at = 8;
+	for (int i = 0; i < fAxisCount; i++) {
+		if (at + 2 > length)
+			return n;
+		unsigned int pairs = u16(p + at);
+		at += 2;
+		if (at + pairs * 4 > length)
+			return n;
+		if (i == index && pairs > 0) {
+			const unsigned char* map = p + at;
+			double from0 = s16(map) / 16384.0;
+			double to0 = s16(map + 2) / 16384.0;
+			if (n <= from0)
+				return to_f2dot14(to0 + n - from0);
+			for (unsigned int k = 1; k < pairs; k++) {
+				double from = s16(map + k * 4) / 16384.0;
+				double to = s16(map + k * 4 + 2) / 16384.0;
+				if (n <= from) {
+					if (from == from0)
+						return to_f2dot14(to);
+					return to_f2dot14(to0
+						+ (to - to0) * (n - from0) / (from - from0));
+				}
+				from0 = from;
+				to0 = to;
+			}
+			return to_f2dot14(to0 + n - from0);
+		}
+		at += pairs * 4;
+	}
+	return n;
+}
+
+
+int
+FontFile::CountInstances()
+{
+	_LoadAxes();
+	return fInstanceCount;
+}
+
+
+bool
+FontFile::GetInstanceName(int index, MdBuffer& out)
+{
+	out.Clear();
+	if (!_LoadAxes() || index < 0 || index >= fInstanceCount)
+		return false;
+	MdBuffer data;
+	if (!_ReadTable("fvar", data))
+		return false;
+	const unsigned char* p = (const unsigned char*)data.String();
+	const unsigned char* instance = p + u16(p + 4) + fAxisCount * u16(p + 10)
+		+ index * u16(p + 14);
+	return GetName(u16(instance), out);
+}
+
+
+bool
+FontFile::SetInstance(int index)
+{
+	for (int i = 0; i < kMaxAxes; i++)
+		fCoordinates[i] = 0;
+	fInstance = -1;
+	fWeight = fDefaultWeight;
+	if (index < 0)
+		return true;
+	if (!_LoadAxes() || index >= fInstanceCount)
+		return false;
+	MdBuffer data;
+	if (!_ReadTable("fvar", data))
+		return false;
+	const unsigned char* p = (const unsigned char*)data.String();
+	const unsigned char* instance = p + u16(p + 4) + fAxisCount * u16(p + 10)
+		+ index * u16(p + 14);
+	for (int i = 0; i < fAxisCount; i++) {
+		double value = fixed_value(instance + 4 + i * 4);
+		fCoordinates[i] = _Normalize(i, value);
+		if (fAxes[i].tag == make_tag("wght"))
+			fWeight = (int)floor(value + 0.5);
+	}
+	fInstance = index;
+	return true;
+}
+
+
+bool
+FontFile::GetPostScriptName(MdBuffer& out)
+{
+	out.Clear();
+	if (fInstance < 0)
+		return GetName(6, out);
+
+	MdBuffer data;
+	if (_ReadTable("fvar", data)) {
+		const unsigned char* p = (const unsigned char*)data.String();
+		size_t size = u16(p + 14);
+		const unsigned char* instance = p + u16(p + 4)
+			+ fAxisCount * u16(p + 10) + fInstance * size;
+		if (size >= 6 + (size_t)fAxisCount * 4) {
+			unsigned int id = u16(instance + 4 + fAxisCount * 4);
+			if (id != 0xffff && GetName(id, out) && out.Length() > 0)
+				return true;
+		}
+	}
+
+	// The prefix name 25 gives, else the family; then the instance's
+	// name, both without spaces.
+	MdBuffer prefix, style;
+	if (!GetName(25, prefix) && !GetName(16, prefix) && !GetName(1, prefix))
+		return false;
+	GetInstanceName(fInstance, style);
+	out.Clear();
+	for (size_t i = 0; i < prefix.Length(); i++) {
+		if (prefix.String()[i] != ' ')
+			out.Append(prefix.String()[i]);
+	}
+	out.Append('-');
+	for (size_t i = 0; i < style.Length(); i++) {
+		if (style.String()[i] != ' ')
+			out.Append(style.String()[i]);
+	}
+	return true;
+}
+
+
 // #pragma mark - subsetting
 
 
@@ -726,13 +959,43 @@ struct out_table {
 
 
 bool
+FontFile::CanSubset()
+{
+	if (HasTrueTypeOutlines())
+		return !IsVariable();
+	if (HasCffOutlines()) {
+		MdBuffer none;
+		return _SubsetCff(NULL, 0, none, true);
+	}
+	return false;
+}
+
+
+// A CFF2 font's subset is TrueType, see FontFileCff.cpp.
+bool
+FontFile::SubsetIsCff() const
+{
+	return !HasTrueTypeOutlines() && HasTable("CFF ") && !HasTable("CFF2");
+}
+
+
+bool
 FontFile::Subset(const int* glyphs, int count, MdBuffer& out)
+{
+	if (HasTrueTypeOutlines())
+		return _SubsetTrueType(glyphs, count, out);
+	return _SubsetCff(glyphs, count, out, false);
+}
+
+
+bool
+FontFile::_SubsetTrueType(const int* glyphs, int count, MdBuffer& out)
 {
 	out.Clear();
 	if (!HasTrueTypeOutlines() || count <= 0 || !_LoadMetrics())
 		return false;
 
-	MdBuffer head, hhea, maxp, post;
+	MdBuffer head, hhea, maxp;
 	if (!_ReadTable("head", head) || head.Length() < 54
 		|| !_ReadTable("hhea", hhea) || hhea.Length() < 36
 		|| !_ReadTable("maxp", maxp) || maxp.Length() < 6) {
@@ -858,12 +1121,25 @@ FontFile::Subset(const int* glyphs, int count, MdBuffer& out)
 	if (!ok || total > 0xffff)
 		return false;
 
-	set32(head, 8, 0);
-	set16(head, 50, 1);
 	set16(hhea, 34, total);
 	set16(maxp, 4, total);
+	return _WriteTrueType(head, hhea, maxp, hmtx, loca, glyf, out);
+}
+
+
+// The subset's tables around the ones given, and the file: head gets long
+// offsets in loca and its checksum; post loses the glyph names; the
+// character map is empty; OS/2, name and the hinting programs are copied.
+bool
+FontFile::_WriteTrueType(MdBuffer& head, MdBuffer& hhea, MdBuffer& maxp,
+	MdBuffer& hmtx, MdBuffer& loca, MdBuffer& glyf, MdBuffer& out)
+{
+	out.Clear();
+	set32(head, 8, 0);
+	set16(head, 50, 1);
 
 	// post format 3: no glyph names.
+	MdBuffer post;
 	_ReadTable("post", post);
 	if (post.Length() >= 32)
 		post.Truncate(32);

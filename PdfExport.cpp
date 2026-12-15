@@ -9,10 +9,13 @@
  * has them, usually Noto Sans CJK.
  *
  * Each font's file is looked up in the system's font folders by family and
- * style. A static TrueType font is embedded as itself, cut down to the
- * glyphs used; anything else (CFF or variable fonts, styles app_server
- * makes up by slanting or thickening another) is drawn as outlines in a
- * Type 3 font. See PdfWriter.h.
+ * style, a variable font's named instances included (app_server lists each
+ * as a style). TrueType and CFF fonts are embedded as themselves, cut down
+ * to the glyphs used; a variable CFF2 font (Noto Sans CJK) is cut at the
+ * instance app_server draws. Anything else (variable TrueType fonts,
+ * styles app_server makes up by slanting or thickening another) is drawn
+ * as outlines in a Type 3 font, and so is a font whose file turns out not
+ * to be one FontFile can cut down. See PdfWriter.h.
  *
  * Distributed under the terms of the MIT License.
  */
@@ -394,10 +397,10 @@ public:
 			delete (entry*)fEntries.ItemAt(i);
 	}
 
-	// The file and face app_server uses for this family and style, as far
-	// as the names say.
+	// The file, face and named instance (-1: none) app_server uses for
+	// this family and style, as far as the names say.
 	bool Find(const char* family, const char* style, BString& path,
-		int32& face)
+		int32& face, int32& instance)
 	{
 		if (!fScanned) {
 			fScanned = true;
@@ -426,6 +429,7 @@ public:
 					&& item->typographicStyle.ICompare(style) == 0)) {
 				path = item->path;
 				face = item->face;
+				instance = item->instance;
 				return true;
 			}
 		}
@@ -436,6 +440,7 @@ private:
 	struct entry {
 		BString	path;
 		int32	face;
+		int32	instance;
 		BString	family;
 		BString	style;
 		BString	typographicFamily;
@@ -473,19 +478,31 @@ private:
 			for (int32 face = 0; face < font.CountFaces(); face++) {
 				if (!font.SelectFace(face))
 					continue;
-				entry* record = new entry;
-				record->path = child;
-				record->face = face;
-				MdBuffer text;
-				font.GetName(1, text);
-				record->family = text.String();
-				font.GetName(2, text);
-				record->style = text.String();
-				font.GetName(16, text);
-				record->typographicFamily = text.String();
-				font.GetName(17, text);
-				record->typographicStyle = text.String();
-				fEntries.AddItem(record);
+				MdBuffer family, typographicFamily, text;
+				font.GetName(1, family);
+				font.GetName(16, typographicFamily);
+				// A variable font with named instances is only listed by
+				// them, as app_server does.
+				int32 instances = font.CountInstances();
+				for (int32 i = instances > 0 ? 0 : -1; i < instances; i++) {
+					entry* record = new entry;
+					record->path = child;
+					record->face = face;
+					record->instance = i;
+					record->family = family.String();
+					record->typographicFamily = typographicFamily.String();
+					if (i >= 0) {
+						font.GetInstanceName(i, text);
+						record->style = text.String();
+						record->typographicStyle = text.String();
+					} else {
+						font.GetName(2, text);
+						record->style = text.String();
+						font.GetName(17, text);
+						record->typographicStyle = text.String();
+					}
+					fEntries.AddItem(record);
+				}
 			}
 		}
 		closedir(directory);
@@ -501,6 +518,7 @@ private:
 struct embedded_font {
 	BString		path;
 	int32		face;
+	int32		instance;
 	FontFile	file;
 	pdf_font_info info;
 	BString		name;		// info.name
@@ -515,9 +533,12 @@ struct embedded_font {
 // that has the character.
 class PdfFonts {
 public:
-	PdfFonts(PdfDocument& document, bool embed)
+	// refused lists the font files not to embed ("path:face:instance"),
+	// and gets the ones Finish() could not cut down.
+	PdfFonts(PdfDocument& document, bool embed, BStringList& refused)
 		:
 		fDocument(document),
+		fRefused(refused),
 		fSources(NULL),
 		fCount(0),
 		fCapacity(0),
@@ -650,9 +671,11 @@ public:
 			MdBuffer program;
 			if (item->file.Subset(glyphs, item->count + 1, program)) {
 				fDocument.SetFontProgram(item->font, program.String(),
-					program.Length());
-			} else
+					program.Length(), item->file.SubsetIsCff());
+			} else {
+				fRefused.Add(_Key(item->path, item->face, item->instance));
 				ok = false;
+			}
 			delete[] glyphs;
 			item->file.Close();
 		}
@@ -776,8 +799,15 @@ private:
 		fHasFallback = true;
 	}
 
-	// The font file behind a face, when it can be embedded as it is: a
-	// static TrueType font, and the style asked for rather than one
+	static BString _Key(const BString& path, int32 face, int32 instance)
+	{
+		BString key(path);
+		key << ":" << face << ":" << instance;
+		return key;
+	}
+
+	// The font file behind a face, when it can be embedded as it is: one
+	// FontFile can cut down, and the style asked for rather than one
 	// app_server makes bold or slanted itself.
 	embedded_font* _Embedded(int32 face)
 	{
@@ -792,12 +822,16 @@ private:
 		fFaces[face].GetFamilyAndStyle(&family, &style);
 		BString path;
 		int32 index;
-		if (!fCatalog.Find(family, style, path, index))
+		int32 instance;
+		if (!fCatalog.Find(family, style, path, index, instance)
+			|| fRefused.HasString(_Key(path, index, instance))) {
 			return NULL;
+		}
 
 		for (int32 i = 0; i < fFiles.CountItems(); i++) {
 			embedded_font* item = (embedded_font*)fFiles.ItemAt(i);
-			if (item->path == path && item->face == index) {
+			if (item->path == path && item->face == index
+				&& item->instance == instance) {
 				fEmbedded[face] = item;
 				return item;
 			}
@@ -806,6 +840,7 @@ private:
 		embedded_font* item = new embedded_font;
 		item->path = path;
 		item->face = index;
+		item->instance = instance;
 		item->font = -1;
 		item->glyphs = NULL;
 		item->count = 0;
@@ -813,7 +848,7 @@ private:
 		FontFile& file = item->file;
 		int32 styleBits = face % kStyleCount;
 		if (!file.Open(path.String()) || !file.SelectFace(index)
-			|| !file.HasTrueTypeOutlines() || file.IsVariable()
+			|| !file.SetInstance(instance) || !file.CanSubset()
 			|| ((styleBits & kStyleBold) != 0 && !file.IsBold())
 			|| ((styleBits & kStyleItalic) != 0 && !file.IsItalic())) {
 			delete item;
@@ -821,7 +856,7 @@ private:
 		}
 
 		MdBuffer name;
-		if (!file.GetName(6, name) || name.Length() == 0) {
+		if (!file.GetPostScriptName(name) || name.Length() == 0) {
 			BString made(family);
 			made << "-" << style;
 			made.RemoveAll(" ");
@@ -846,6 +881,7 @@ private:
 	}
 
 	PdfDocument&	fDocument;
+	BStringList&	fRefused;
 	BFont			fFaces[kStyleCount * 2];
 	GlyphMap		fByStyle;
 	GlyphMap		fByFace;
@@ -2416,21 +2452,23 @@ pdf_export(const char* text, size_t length, const char* path,
 	const pdf_export_options& options)
 {
 	// Should a font file turn out not to be one that can be cut down, the
-	// whole document is set again with every glyph as an outline.
+	// document is set again with that font's glyphs as outlines; should
+	// that fail too, with every glyph as one.
 	MdBuffer data;
-	for (int attempt = 0; attempt < 2; attempt++) {
+	BStringList refused;
+	for (int attempt = 0; attempt < 3; attempt++) {
 		PdfDocument document;
 		document.SetPageSize(kPageWidth, kPageHeight);
 		document.SetTitle(options.title);
 		document.SetLanguage(options.language);
 
-		PdfFonts fonts(document, attempt == 0);
+		PdfFonts fonts(document, attempt < 2, refused);
 		{
 			PdfLayout layout(document, fonts, options);
 			md_parse(text, length, layout);
 			layout.Finish();
 		}
-		if (!fonts.Finish() && attempt == 0)
+		if (!fonts.Finish() && attempt < 2)
 			continue;
 
 		document.Write(data);

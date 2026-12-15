@@ -10,7 +10,7 @@
 set -e
 
 APP="R Markdown"
-SRC="RMarkdown.cpp MarkdownHtml.cpp PdfWriter.cpp PdfExport.cpp FontFile.cpp"
+SRC="RMarkdown.cpp MarkdownHtml.cpp PdfWriter.cpp PdfExport.cpp FontFile.cpp FontFileCff.cpp"
 RDEF="RMarkdown.rdef"
 LIBS="-lbe -ltracker -ltranslation -llocalestub -lroot"
 
