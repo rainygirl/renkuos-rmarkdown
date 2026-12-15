@@ -10,9 +10,9 @@
 set -e
 
 APP="R Markdown"
-SRC="RMarkdown.cpp"
+SRC="RMarkdown.cpp MarkdownHtml.cpp"
 RDEF="RMarkdown.rdef"
-LIBS="-lbe -ltracker -llocalestub -lroot"
+LIBS="-lbe -ltracker -ltranslation -llocalestub -lroot"
 
 APPS_DIR="$HOME/config/non-packaged/apps"
 MENU_DIR="$HOME/config/non-packaged/data/deskbar/menu/Applications"
@@ -32,7 +32,7 @@ if [ "$1" = "--uninstall" ]; then
 fi
 
 echo "Compiling..."
-g++ -O2 -o "$APP" "$SRC" $LIBS
+g++ -O2 -o "$APP" $SRC $LIBS
 
 # The signature has to be a resource, not an attribute: Deskbar stores the
 # replicant's "add_on" signature and loads the binary back through the roster
