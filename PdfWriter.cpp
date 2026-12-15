@@ -266,6 +266,20 @@ struct PdfDocument::glyph {
 	double			advance;
 	char*			path;
 	double			bounds[4];
+	int				resource;
+	int				code;
+};
+
+// A font as the pages see it: /F<n>.
+struct PdfDocument::resource {
+	bool			type3;
+	int*			glyphs;		// by code; code 0 is .notdef for TrueType
+	int				count;
+	int				capacity;
+	// TrueType only.
+	pdf_font_info	info;
+	char*			name;
+	MdBuffer*		program;
 };
 
 struct PdfDocument::image {
@@ -284,6 +298,13 @@ struct PdfDocument::page {
 	MdBuffer*		content;
 	link*			links;
 	int				linkCount;
+};
+
+struct PdfDocument::place {
+	char*			name;		// a destination's name, a bookmark's title
+	int				level;
+	int				page;
+	double			top;
 };
 
 
@@ -310,12 +331,22 @@ PdfDocument::PdfDocument()
 	fGlyphs(NULL),
 	fGlyphCount(0),
 	fGlyphCapacity(0),
+	fResources(NULL),
+	fResourceCount(0),
+	fResourceCapacity(0),
+	fType3Resource(-1),
 	fImages(NULL),
 	fImageCount(0),
 	fImageCapacity(0),
 	fPages(NULL),
 	fPageCount(0),
 	fPageCapacity(0),
+	fDestinations(NULL),
+	fDestinationCount(0),
+	fDestinationCapacity(0),
+	fBookmarks(NULL),
+	fBookmarkCount(0),
+	fBookmarkCapacity(0),
 	fOffsets(NULL),
 	fObjectCount(0),
 	fObjectCapacity(0)
@@ -328,6 +359,12 @@ PdfDocument::~PdfDocument()
 	for (int i = 0; i < fGlyphCount; i++)
 		free(fGlyphs[i].path);
 	free(fGlyphs);
+	for (int i = 0; i < fResourceCount; i++) {
+		free(fResources[i].glyphs);
+		free(fResources[i].name);
+		delete fResources[i].program;
+	}
+	free(fResources);
 	for (int i = 0; i < fImageCount; i++) {
 		free(fImages[i].rgb);
 		free(fImages[i].alpha);
@@ -340,6 +377,12 @@ PdfDocument::~PdfDocument()
 		free(fPages[i].links);
 	}
 	free(fPages);
+	for (int i = 0; i < fDestinationCount; i++)
+		free(fDestinations[i].name);
+	free(fDestinations);
+	for (int i = 0; i < fBookmarkCount; i++)
+		free(fBookmarks[i].name);
+	free(fBookmarks);
 	free(fOffsets);
 }
 
@@ -371,16 +414,46 @@ PdfDocument::SetLanguage(const char* language)
 
 
 int
-PdfDocument::AddGlyph(unsigned int unicode, double advance)
+PdfDocument::_AddResource(bool type3)
 {
-	if (!grow(fGlyphs, fGlyphCount, fGlyphCapacity))
+	if (!grow(fResources, fResourceCount, fResourceCapacity))
+		return -1;
+	resource& item = fResources[fResourceCount];
+	memset(&item, 0, sizeof(item));
+	item.type3 = type3;
+	return fResourceCount++;
+}
+
+
+// Adds a glyph to a resource under the next free code.
+int
+PdfDocument::_AddGlyph(int index, unsigned int unicode, double advance)
+{
+	resource& font = fResources[index];
+	if (!grow(fGlyphs, fGlyphCount, fGlyphCapacity)
+		|| !grow(font.glyphs, font.count, font.capacity)) {
 		return 0;
+	}
 	glyph& item = fGlyphs[fGlyphCount];
 	item.unicode = unicode;
 	item.advance = advance;
 	item.path = NULL;
 	item.bounds[0] = item.bounds[1] = item.bounds[2] = item.bounds[3] = 0;
+	item.resource = index;
+	item.code = font.count;
+	font.glyphs[font.count++] = fGlyphCount;
 	return fGlyphCount++;
+}
+
+
+int
+PdfDocument::AddGlyph(unsigned int unicode, double advance)
+{
+	if (fType3Resource < 0 || fResources[fType3Resource].count >= 256)
+		fType3Resource = _AddResource(true);
+	if (fType3Resource < 0)
+		return 0;
+	return _AddGlyph(fType3Resource, unicode, advance);
 }
 
 
@@ -400,12 +473,85 @@ PdfDocument::SetGlyphOutline(int index, const char* path, double minX,
 }
 
 
+int
+PdfDocument::AddFont(const pdf_font_info& info)
+{
+	int index = _AddResource(false);
+	if (index < 0)
+		return -1;
+	resource& font = fResources[index];
+	font.info = info;
+	font.name = strdup(info.name != NULL && info.name[0] != '\0'
+		? info.name : "Font");
+	font.info.name = font.name;
+	font.program = new MdBuffer;
+	// Code 0 is .notdef, which nothing draws: a placeholder.
+	if (!grow(font.glyphs, 0, font.capacity))
+		return index;
+	font.glyphs[0] = -1;
+	font.count = 1;
+	return index;
+}
+
+
+int
+PdfDocument::AddFontGlyph(int font, unsigned int unicode, double advance)
+{
+	if (font < 0 || font >= fResourceCount || fResources[font].type3
+		|| fResources[font].count >= 0xffff) {
+		return AddGlyph(unicode, advance);
+	}
+	return _AddGlyph(font, unicode, advance);
+}
+
+
+int
+PdfDocument::CountFontGlyphs(int font) const
+{
+	if (font < 0 || font >= fResourceCount || fResources[font].type3)
+		return 0;
+	return fResources[font].count - 1;
+}
+
+
+void
+PdfDocument::SetFontProgram(int font, const void* data, size_t length)
+{
+	if (font < 0 || font >= fResourceCount || fResources[font].type3)
+		return;
+	fResources[font].program->Clear();
+	fResources[font].program->Append((const char*)data, length);
+}
+
+
 double
 PdfDocument::GlyphAdvance(int index) const
 {
 	if (index < 0 || index >= fGlyphCount)
 		return 0;
 	return fGlyphs[index].advance;
+}
+
+
+int
+PdfDocument::GlyphResource(int index) const
+{
+	if (index < 0 || index >= fGlyphCount)
+		return -1;
+	return fGlyphs[index].resource;
+}
+
+
+void
+PdfDocument::AppendGlyphCode(MdBuffer& out, int index) const
+{
+	if (index < 0 || index >= fGlyphCount)
+		return;
+	const glyph& item = fGlyphs[index];
+	char hex[8];
+	snprintf(hex, sizeof(hex), fResources[item.resource].type3 ? "%02X"
+		: "%04X", item.code);
+	out.Append(hex);
 }
 
 
@@ -485,6 +631,53 @@ PdfDocument::AddLink(int index, double left, double bottom, double right,
 }
 
 
+void
+PdfDocument::AddDestination(const char* name, int pageIndex, double top)
+{
+	if (name == NULL || pageIndex < 0 || pageIndex >= fPageCount
+		|| _FindDestination(name) != NULL
+		|| !grow(fDestinations, fDestinationCount, fDestinationCapacity)) {
+		return;
+	}
+	place& item = fDestinations[fDestinationCount];
+	item.name = strdup(name);
+	item.level = 0;
+	item.page = pageIndex;
+	item.top = top;
+	if (item.name != NULL)
+		fDestinationCount++;
+}
+
+
+const PdfDocument::place*
+PdfDocument::_FindDestination(const char* name) const
+{
+	for (int i = 0; i < fDestinationCount; i++) {
+		if (strcmp(fDestinations[i].name, name) == 0)
+			return &fDestinations[i];
+	}
+	return NULL;
+}
+
+
+void
+PdfDocument::AddBookmark(int level, const char* title, int pageIndex,
+	double top)
+{
+	if (title == NULL || pageIndex < 0 || pageIndex >= fPageCount
+		|| !grow(fBookmarks, fBookmarkCount, fBookmarkCapacity)) {
+		return;
+	}
+	place& item = fBookmarks[fBookmarkCount];
+	item.name = strdup(title);
+	item.level = level < 1 ? 1 : level;
+	item.page = pageIndex;
+	item.top = top;
+	if (item.name != NULL)
+		fBookmarkCount++;
+}
+
+
 int
 PdfDocument::_Reserve()
 {
@@ -559,7 +752,8 @@ append_utf16(MdBuffer& out, unsigned int unicode)
 }
 
 
-// A text string for the Info dictionary: UTF-16BE with a byte order mark.
+// A text string for the Info dictionary and bookmarks: UTF-16BE with a
+// byte order mark.
 static void
 append_text_string(MdBuffer& out, const char* utf8)
 {
@@ -615,6 +809,368 @@ append_literal(MdBuffer& out, const char* text)
 }
 
 
+// A URI action's address must be 7-bit ASCII: anything else, and spaces,
+// are %-escaped as a browser would.
+static void
+append_uri(MdBuffer& out, const char* url)
+{
+	MdBuffer escaped;
+	for (const unsigned char* p = (const unsigned char*)url; *p != '\0';
+			p++) {
+		if (*p <= 0x20 || *p >= 0x7f) {
+			char escape[4];
+			snprintf(escape, sizeof(escape), "%%%02X", *p);
+			escaped.Append(escape);
+		} else
+			escaped.Append((char)*p);
+	}
+	append_literal(out, escaped.String());
+}
+
+
+// A PDF name from a PostScript font name: only the characters a name may
+// hold as they are.
+static void
+append_name(MdBuffer& out, const char* text)
+{
+	for (const unsigned char* p = (const unsigned char*)text; *p != '\0';
+			p++) {
+		if (*p > 0x20 && *p < 0x7f && strchr("()<>[]{}/%#", *p) == NULL)
+			out.Append((char)*p);
+	}
+}
+
+
+static void
+append_destination(MdBuffer& out, int pageObject, double top)
+{
+	out.Append("[");
+	append_reference(out, pageObject);
+	out.Append(" /XYZ null ");
+	pdf_number(out, top);
+	out.Append(" null]");
+}
+
+
+static void
+begin_cmap(MdBuffer& cmap, bool twoBytes)
+{
+	cmap.Append("/CIDInit /ProcSet findresource begin\n"
+		"12 dict begin\nbegincmap\n"
+		"/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) "
+		"/Supplement 0 >> def\n"
+		"/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n"
+		"1 begincodespacerange\n");
+	cmap.Append(twoBytes ? "<0000> <FFFF>\n" : "<00> <FF>\n");
+	cmap.Append("endcodespacerange\n");
+}
+
+
+static void
+end_cmap(MdBuffer& cmap)
+{
+	cmap.Append("endcmap\nCMapName currentdict /CMap defineresource pop\n"
+		"end\nend\n");
+}
+
+
+void
+PdfDocument::_WriteType3(MdBuffer& out, int index, int fontObject,
+	int firstObject)
+{
+	const resource& font = fResources[index];
+	int count = font.count;
+	int unicodeObject = firstObject;
+	int procObject = firstObject + 1;
+
+	double box[4] = { 0, 0, 0, 0 };
+	for (int i = 0; i < count; i++) {
+		const double* bounds = fGlyphs[font.glyphs[i]].bounds;
+		if (bounds[0] == bounds[2] && bounds[1] == bounds[3])
+			continue;
+		if (bounds[0] < box[0]) box[0] = bounds[0];
+		if (bounds[1] < box[1]) box[1] = bounds[1];
+		if (bounds[2] > box[2]) box[2] = bounds[2];
+		if (bounds[3] > box[3]) box[3] = bounds[3];
+	}
+
+	_Begin(out, fontObject);
+	out.Append("<< /Type /Font /Subtype /Type3 /Name /F");
+	out.AppendInt(index);
+	out.Append(" /FontBBox [");
+	for (int i = 0; i < 4; i++) {
+		out.Append(i > 0 ? " " : "");
+		pdf_number(out, box[i], 0);
+	}
+	out.Append("] /FontMatrix [0.001 0 0 0.001 0 0] /Resources << >>\n"
+		"/CharProcs <<");
+	for (int i = 0; i < count; i++) {
+		out.Append(" /g");
+		out.AppendInt(i);
+		out.Append(" ");
+		append_reference(out, procObject + i);
+	}
+	out.Append(" >>\n/Encoding << /Type /Encoding /Differences [0");
+	for (int i = 0; i < count; i++) {
+		out.Append(" /g");
+		out.AppendInt(i);
+	}
+	out.Append("] >>\n/FirstChar 0 /LastChar ");
+	out.AppendInt(count - 1);
+	out.Append(" /Widths [");
+	for (int i = 0; i < count; i++) {
+		out.Append(i > 0 ? " " : "");
+		pdf_number(out, fGlyphs[font.glyphs[i]].advance, 1);
+	}
+	out.Append("] /ToUnicode ");
+	append_reference(out, unicodeObject);
+	out.Append(" >>\nendobj\n");
+
+	MdBuffer cmap;
+	begin_cmap(cmap, false);
+	for (int start = 0; start < count; start += 100) {
+		int n = count - start < 100 ? count - start : 100;
+		cmap.AppendInt(n);
+		cmap.Append(" beginbfchar\n");
+		for (int i = start; i < start + n; i++) {
+			char code[16];
+			snprintf(code, sizeof(code), "<%02X> <", i);
+			cmap.Append(code);
+			append_utf16(cmap, fGlyphs[font.glyphs[i]].unicode);
+			cmap.Append(">\n");
+		}
+		cmap.Append("endbfchar\n");
+	}
+	end_cmap(cmap);
+	_Stream(out, unicodeObject, "", cmap.String(), cmap.Length(), true);
+
+	for (int i = 0; i < count; i++) {
+		const glyph& item = fGlyphs[font.glyphs[i]];
+		MdBuffer proc;
+		pdf_number(proc, item.advance, 1);
+		proc.Append(" 0 d0\n");
+		if (item.path != NULL && item.path[0] != '\0') {
+			proc.Append(item.path);
+			proc.Append("f\n");
+		}
+		_Stream(out, procObject + i, "", proc.String(), proc.Length(),
+			proc.Length() > 200);
+	}
+}
+
+
+// A Type 0 font (fontObject) over a CIDFontType2, with its descriptor, the
+// font program and the ToUnicode map in the four objects from firstObject.
+void
+PdfDocument::_WriteTrueType(MdBuffer& out, int index, int fontObject)
+{
+	const resource& font = fResources[index];
+	int cidObject = fontObject + 1;
+	int descriptorObject = fontObject + 2;
+	int programObject = fontObject + 3;
+	int unicodeObject = fontObject + 4;
+	bool embedded = font.program->Length() > 0;
+
+	// A subset is named with six capital letters in front, different for a
+	// different set of glyphs.
+	MdBuffer name;
+	if (embedded) {
+		unsigned long hash = 5381;
+		for (int i = 1; i < font.count; i++)
+			hash = (hash * 33 + fGlyphs[font.glyphs[i]].unicode) & 0xffffffUL;
+		hash = (hash * 33 + index) & 0xffffffffUL;
+		for (int i = 0; i < 6; i++) {
+			name.Append((char)('A' + hash % 26));
+			hash /= 26;
+		}
+		name.Append('+');
+	}
+	append_name(name, font.name);
+
+	_Begin(out, fontObject);
+	out.Append("<< /Type /Font /Subtype /Type0 /BaseFont /");
+	out.Append(name.String());
+	out.Append(" /Encoding /Identity-H /DescendantFonts [");
+	append_reference(out, cidObject);
+	out.Append("] /ToUnicode ");
+	append_reference(out, unicodeObject);
+	out.Append(" >>\nendobj\n");
+
+	_Begin(out, cidObject);
+	out.Append("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /");
+	out.Append(name.String());
+	out.Append(" /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity)"
+		" /Supplement 0 >> /FontDescriptor ");
+	append_reference(out, descriptorObject);
+	out.Append(" /DW 0");
+	if (font.count > 1) {
+		out.Append(" /W [1 [");
+		for (int i = 1; i < font.count; i++) {
+			out.Append(i > 1 ? " " : "");
+			pdf_number(out, fGlyphs[font.glyphs[i]].advance, 1);
+		}
+		out.Append("]]");
+	}
+	out.Append(" /CIDToGIDMap /Identity >>\nendobj\n");
+
+	const pdf_font_info& info = font.info;
+	// Symbolic (4): a CID font's glyphs are not in the standard Latin set.
+	int flags = 4;
+	if (info.fixedPitch)
+		flags |= 1;
+	if (info.italic)
+		flags |= 64;
+	_Begin(out, descriptorObject);
+	out.Append("<< /Type /FontDescriptor /FontName /");
+	out.Append(name.String());
+	out.Append(" /Flags ");
+	out.AppendInt(flags);
+	out.Append(" /FontBBox [");
+	for (int i = 0; i < 4; i++) {
+		out.Append(i > 0 ? " " : "");
+		pdf_number(out, info.bounds[i], 0);
+	}
+	out.Append("] /ItalicAngle ");
+	pdf_number(out, info.italicAngle, 1);
+	out.Append(" /Ascent ");
+	pdf_number(out, info.ascent, 0);
+	out.Append(" /Descent ");
+	pdf_number(out, info.descent, 0);
+	out.Append(" /CapHeight ");
+	pdf_number(out, info.capHeight, 0);
+	// No font file says how thick its stems are; this guess from the
+	// weight is the usual one.
+	int weight = info.weight > 0 ? info.weight : 400;
+	out.Append(" /StemV ");
+	out.AppendInt(10 + 220 * (weight - 50) / 900 > 10
+		? 10 + 220 * (weight - 50) / 900 : 10);
+	if (embedded) {
+		out.Append(" /FontFile2 ");
+		append_reference(out, programObject);
+	}
+	out.Append(" >>\nendobj\n");
+
+	if (embedded) {
+		MdBuffer dictionary;
+		dictionary.Append("/Length1 ");
+		dictionary.AppendInt((long)font.program->Length());
+		_Stream(out, programObject, dictionary.String(),
+			font.program->String(), font.program->Length(), true);
+	} else {
+		// The object is reserved either way; an empty one keeps the
+		// cross-reference table whole.
+		_Begin(out, programObject);
+		out.Append("null\nendobj\n");
+	}
+
+	MdBuffer cmap;
+	begin_cmap(cmap, true);
+	for (int start = 1; start < font.count; start += 100) {
+		int n = font.count - start < 100 ? font.count - start : 100;
+		cmap.AppendInt(n);
+		cmap.Append(" beginbfchar\n");
+		for (int i = start; i < start + n; i++) {
+			char code[16];
+			snprintf(code, sizeof(code), "<%04X> <", i);
+			cmap.Append(code);
+			append_utf16(cmap, fGlyphs[font.glyphs[i]].unicode);
+			cmap.Append(">\n");
+		}
+		cmap.Append("endbfchar\n");
+	}
+	end_cmap(cmap);
+	_Stream(out, unicodeObject, "", cmap.String(), cmap.Length(), true);
+}
+
+
+// The bookmarks: root, then one object per bookmark from first on. Each
+// bookmark's parent is the nearest one before it with a lower level.
+void
+PdfDocument::_WriteOutline(MdBuffer& out, int root, int first,
+	const int* pageObjects)
+{
+	int count = fBookmarkCount;
+	int* parent = new int[count];
+	int* firstChild = new int[count];
+	int* lastChild = new int[count];
+	int* previous = new int[count];
+	int* next = new int[count];
+	int* descendants = new int[count];
+	for (int i = 0; i < count; i++) {
+		parent[i] = firstChild[i] = lastChild[i] = previous[i] = next[i] = -1;
+		descendants[i] = 0;
+	}
+
+	int rootFirst = -1;
+	int rootLast = -1;
+	for (int i = 0; i < count; i++) {
+		int p = i - 1;
+		while (p >= 0 && fBookmarks[p].level >= fBookmarks[i].level)
+			p = parent[p];
+		parent[i] = p;
+		int& head = p >= 0 ? firstChild[p] : rootFirst;
+		int& tail = p >= 0 ? lastChild[p] : rootLast;
+		if (head < 0)
+			head = i;
+		else {
+			next[tail] = i;
+			previous[i] = tail;
+		}
+		tail = i;
+		for (int a = p; a >= 0; a = parent[a])
+			descendants[a]++;
+	}
+
+	_Begin(out, root);
+	out.Append("<< /Type /Outlines");
+	if (count > 0) {
+		out.Append(" /First ");
+		append_reference(out, first + rootFirst);
+		out.Append(" /Last ");
+		append_reference(out, first + rootLast);
+		out.Append(" /Count ");
+		out.AppendInt(count);
+	}
+	out.Append(" >>\nendobj\n");
+
+	for (int i = 0; i < count; i++) {
+		const place& item = fBookmarks[i];
+		_Begin(out, first + i);
+		out.Append("<< /Title ");
+		append_text_string(out, item.name);
+		out.Append(" /Parent ");
+		append_reference(out, parent[i] >= 0 ? first + parent[i] : root);
+		if (previous[i] >= 0) {
+			out.Append(" /Prev ");
+			append_reference(out, first + previous[i]);
+		}
+		if (next[i] >= 0) {
+			out.Append(" /Next ");
+			append_reference(out, first + next[i]);
+		}
+		if (firstChild[i] >= 0) {
+			out.Append(" /First ");
+			append_reference(out, first + firstChild[i]);
+			out.Append(" /Last ");
+			append_reference(out, first + lastChild[i]);
+			// Open, showing everything below it.
+			out.Append(" /Count ");
+			out.AppendInt(descendants[i]);
+		}
+		out.Append(" /Dest ");
+		append_destination(out, pageObjects[item.page], item.top);
+		out.Append(" >>\nendobj\n");
+	}
+
+	delete[] parent;
+	delete[] firstChild;
+	delete[] lastChild;
+	delete[] previous;
+	delete[] next;
+	delete[] descendants;
+}
+
+
 void
 PdfDocument::Write(MdBuffer& out)
 {
@@ -627,17 +1183,22 @@ PdfDocument::Write(MdBuffer& out)
 	int pages = _Reserve();
 	int info = _Reserve();
 	int resources = _Reserve();
+	int outline = fBookmarkCount > 0 ? _Reserve() : 0;
+	int bookmarks = fObjectCount + 1;
+	for (int i = 0; i < fBookmarkCount; i++)
+		_Reserve();
 
-	int fontCount = (fGlyphCount + 255) / 256;
-	int* fontObjects = new int[fontCount > 0 ? fontCount : 1];
-	int* unicodeObjects = new int[fontCount > 0 ? fontCount : 1];
-	int* procObjects = new int[fGlyphCount > 0 ? fGlyphCount : 1];
-	for (int f = 0; f < fontCount; f++) {
+	// A Type 3 font takes its ToUnicode map and a procedure per glyph; a
+	// TrueType one four more objects (see _WriteTrueType).
+	int* fontObjects = new int[fResourceCount > 0 ? fResourceCount : 1];
+	int* firstObjects = new int[fResourceCount > 0 ? fResourceCount : 1];
+	for (int f = 0; f < fResourceCount; f++) {
 		fontObjects[f] = _Reserve();
-		unicodeObjects[f] = _Reserve();
+		firstObjects[f] = fObjectCount + 1;
+		int more = fResources[f].type3 ? 1 + fResources[f].count : 4;
+		for (int i = 0; i < more; i++)
+			_Reserve();
 	}
-	for (int g = 0; g < fGlyphCount; g++)
-		procObjects[g] = _Reserve();
 
 	int* imageObjects = new int[fImageCount > 0 ? fImageCount : 1];
 	int* maskObjects = new int[fImageCount > 0 ? fImageCount : 1];
@@ -646,14 +1207,27 @@ PdfDocument::Write(MdBuffer& out)
 		maskObjects[i] = fImages[i].alpha != NULL ? _Reserve() : 0;
 	}
 
+	// Links to a name that no destination has are left out.
 	int* pageObjects = new int[fPageCount > 0 ? fPageCount : 1];
 	int* contentObjects = new int[fPageCount > 0 ? fPageCount : 1];
 	int* linkObjects = new int[fPageCount > 0 ? fPageCount : 1];
 	for (int p = 0; p < fPageCount; p++) {
+		page& item = fPages[p];
+		int kept = 0;
+		for (int k = 0; k < item.linkCount; k++) {
+			if (item.links[k].url[0] == '#'
+				&& _FindDestination(item.links[k].url + 1) == NULL) {
+				free(item.links[k].url);
+				continue;
+			}
+			item.links[kept++] = item.links[k];
+		}
+		item.linkCount = kept;
+
 		pageObjects[p] = _Reserve();
 		contentObjects[p] = _Reserve();
 		linkObjects[p] = fObjectCount + 1;
-		for (int k = 0; k < fPages[p].linkCount; k++)
+		for (int k = 0; k < item.linkCount; k++)
 			_Reserve();
 	}
 
@@ -664,6 +1238,11 @@ PdfDocument::Write(MdBuffer& out)
 	_Begin(out, catalog);
 	out.Append("<< /Type /Catalog /Pages ");
 	append_reference(out, pages);
+	if (outline != 0) {
+		out.Append(" /Outlines ");
+		append_reference(out, outline);
+		out.Append(" /PageMode /UseOutlines");
+	}
 	if (fLanguage.Length() > 0) {
 		out.Append(" /Lang ");
 		append_literal(out, fLanguage.String());
@@ -704,10 +1283,10 @@ PdfDocument::Write(MdBuffer& out)
 
 	_Begin(out, resources);
 	out.Append("<< /ProcSet [/PDF /Text /ImageB /ImageC]");
-	if (fontCount > 0) {
+	if (fResourceCount > 0) {
 		out.Append(" /Font <<");
-		for (int f = 0; f < fontCount; f++) {
-			out.Append(" /T");
+		for (int f = 0; f < fResourceCount; f++) {
+			out.Append(" /F");
 			out.AppendInt(f);
 			out.Append(" ");
 			append_reference(out, fontObjects[f]);
@@ -726,91 +1305,14 @@ PdfDocument::Write(MdBuffer& out)
 	}
 	out.Append(" >>\nendobj\n");
 
-	for (int f = 0; f < fontCount; f++) {
-		int first = f * 256;
-		int count = fGlyphCount - first;
-		if (count > 256)
-			count = 256;
+	if (outline != 0)
+		_WriteOutline(out, outline, bookmarks, pageObjects);
 
-		double box[4] = { 0, 0, 0, 0 };
-		for (int g = first; g < first + count; g++) {
-			const double* bounds = fGlyphs[g].bounds;
-			if (bounds[0] == bounds[2] && bounds[1] == bounds[3])
-				continue;
-			if (bounds[0] < box[0]) box[0] = bounds[0];
-			if (bounds[1] < box[1]) box[1] = bounds[1];
-			if (bounds[2] > box[2]) box[2] = bounds[2];
-			if (bounds[3] > box[3]) box[3] = bounds[3];
-		}
-
-		_Begin(out, fontObjects[f]);
-		out.Append("<< /Type /Font /Subtype /Type3 /Name /T");
-		out.AppendInt(f);
-		out.Append(" /FontBBox [");
-		for (int i = 0; i < 4; i++) {
-			out.Append(i > 0 ? " " : "");
-			pdf_number(out, box[i], 0);
-		}
-		out.Append("] /FontMatrix [0.001 0 0 0.001 0 0] /Resources << >>\n"
-			"/CharProcs <<");
-		for (int g = first; g < first + count; g++) {
-			out.Append(" /g");
-			out.AppendInt(g - first);
-			out.Append(" ");
-			append_reference(out, procObjects[g]);
-		}
-		out.Append(" >>\n/Encoding << /Type /Encoding /Differences [0");
-		for (int g = first; g < first + count; g++) {
-			out.Append(" /g");
-			out.AppendInt(g - first);
-		}
-		out.Append("] >>\n/FirstChar 0 /LastChar ");
-		out.AppendInt(count - 1);
-		out.Append(" /Widths [");
-		for (int g = first; g < first + count; g++) {
-			out.Append(g > first ? " " : "");
-			pdf_number(out, fGlyphs[g].advance, 1);
-		}
-		out.Append("] /ToUnicode ");
-		append_reference(out, unicodeObjects[f]);
-		out.Append(" >>\nendobj\n");
-
-		MdBuffer cmap;
-		cmap.Append("/CIDInit /ProcSet findresource begin\n"
-			"12 dict begin\nbegincmap\n"
-			"/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) "
-			"/Supplement 0 >> def\n"
-			"/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n"
-			"1 begincodespacerange\n<00> <FF>\nendcodespacerange\n");
-		for (int start = 0; start < count; start += 100) {
-			int n = count - start < 100 ? count - start : 100;
-			cmap.AppendInt(n);
-			cmap.Append(" beginbfchar\n");
-			for (int i = start; i < start + n; i++) {
-				char code[8];
-				snprintf(code, sizeof(code), "<%02X> <", i);
-				cmap.Append(code);
-				append_utf16(cmap, fGlyphs[first + i].unicode);
-				cmap.Append(">\n");
-			}
-			cmap.Append("endbfchar\n");
-		}
-		cmap.Append("endcmap\nCMapName currentdict /CMap defineresource pop\n"
-			"end\nend\n");
-		_Stream(out, unicodeObjects[f], "", cmap.String(), cmap.Length(),
-			true);
-
-		for (int g = first; g < first + count; g++) {
-			MdBuffer proc;
-			pdf_number(proc, fGlyphs[g].advance, 1);
-			proc.Append(" 0 d0\n");
-			if (fGlyphs[g].path != NULL && fGlyphs[g].path[0] != '\0') {
-				proc.Append(fGlyphs[g].path);
-				proc.Append("f\n");
-			}
-			_Stream(out, procObjects[g], "", proc.String(), proc.Length(),
-				proc.Length() > 200);
-		}
+	for (int f = 0; f < fResourceCount; f++) {
+		if (fResources[f].type3)
+			_WriteType3(out, f, fontObjects[f], firstObjects[f]);
+		else
+			_WriteTrueType(out, f, fontObjects[f]);
 	}
 
 	for (int i = 0; i < fImageCount; i++) {
@@ -864,15 +1366,25 @@ PdfDocument::Write(MdBuffer& out)
 			item.content->Length(), true);
 
 		for (int k = 0; k < item.linkCount; k++) {
+			const link& entry = item.links[k];
 			_Begin(out, linkObjects[p] + k);
 			out.Append("<< /Type /Annot /Subtype /Link /Rect [");
 			for (int i = 0; i < 4; i++) {
 				out.Append(i > 0 ? " " : "");
-				pdf_number(out, item.links[k].rect[i]);
+				pdf_number(out, entry.rect[i]);
 			}
-			out.Append("] /Border [0 0 0] /A << /S /URI /URI ");
-			append_literal(out, item.links[k].url);
-			out.Append(" >> >>\nendobj\n");
+			out.Append("] /Border [0 0 0] ");
+			if (entry.url[0] == '#') {
+				const place* target = _FindDestination(entry.url + 1);
+				out.Append("/Dest ");
+				append_destination(out, pageObjects[target->page],
+					target->top);
+			} else {
+				out.Append("/A << /S /URI /URI ");
+				append_uri(out, entry.url);
+				out.Append(" >>");
+			}
+			out.Append(" >>\nendobj\n");
 		}
 	}
 
@@ -896,8 +1408,7 @@ PdfDocument::Write(MdBuffer& out)
 	out.Append("\n%%EOF\n");
 
 	delete[] fontObjects;
-	delete[] unicodeObjects;
-	delete[] procObjects;
+	delete[] firstObjects;
 	delete[] imageObjects;
 	delete[] maskObjects;
 	delete[] pageObjects;

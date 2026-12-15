@@ -8,6 +8,12 @@
  * (Hangul, kana, Han in a Latin font) come from a font on the system that
  * has them, usually Noto Sans CJK.
  *
+ * Each font's file is looked up in the system's font folders by family and
+ * style. A static TrueType font is embedded as itself, cut down to the
+ * glyphs used; anything else (CFF or variable fonts, styles app_server
+ * makes up by slanting or thickening another) is drawn as outlines in a
+ * Type 3 font. See PdfWriter.h.
+ *
  * Distributed under the terms of the MIT License.
  */
 
@@ -15,18 +21,24 @@
 
 #include <Bitmap.h>
 #include <File.h>
+#include <FindDirectory.h>
 #include <Font.h>
 #include <List.h>
 #include <NodeInfo.h>
+#include <Path.h>
 #include <Shape.h>
 #include <String.h>
+#include <StringList.h>
 #include <TranslationUtils.h>
 
+#include <dirent.h>
 #include <math.h>
+#include <sys/stat.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "FontFile.h"
 #include "MarkdownHtml.h"
 #include "PdfWriter.h"
 
@@ -367,18 +379,155 @@ private:
 };
 
 
+// The font files on the system, by the family and style names in them.
+class FontCatalog {
+public:
+	FontCatalog()
+		:
+		fScanned(false)
+	{
+	}
+
+	~FontCatalog()
+	{
+		for (int32 i = 0; i < fEntries.CountItems(); i++)
+			delete (entry*)fEntries.ItemAt(i);
+	}
+
+	// The file and face app_server uses for this family and style, as far
+	// as the names say.
+	bool Find(const char* family, const char* style, BString& path,
+		int32& face)
+	{
+		if (!fScanned) {
+			fScanned = true;
+			static const directory_which kDirectories[] = {
+				B_USER_NONPACKAGED_FONTS_DIRECTORY,
+				B_USER_FONTS_DIRECTORY,
+				B_SYSTEM_NONPACKAGED_FONTS_DIRECTORY,
+				B_SYSTEM_FONTS_DIRECTORY
+			};
+			for (size_t i = 0;
+					i < sizeof(kDirectories) / sizeof(kDirectories[0]); i++) {
+				BPath directory;
+				if (find_directory(kDirectories[i], &directory) == B_OK)
+					_Scan(directory.Path(), 0);
+			}
+		}
+
+		// Names 1 and 2 go together, and 16 and 17: "Noto Sans Thin" has
+		// "Noto Sans" as 16 but "Regular" as 2, and is not Noto Sans
+		// Regular.
+		for (int32 i = 0; i < fEntries.CountItems(); i++) {
+			const entry* item = (const entry*)fEntries.ItemAt(i);
+			if ((item->family.ICompare(family) == 0
+					&& item->style.ICompare(style) == 0)
+				|| (item->typographicFamily.ICompare(family) == 0
+					&& item->typographicStyle.ICompare(style) == 0)) {
+				path = item->path;
+				face = item->face;
+				return true;
+			}
+		}
+		return false;
+	}
+
+private:
+	struct entry {
+		BString	path;
+		int32	face;
+		BString	family;
+		BString	style;
+		BString	typographicFamily;
+		BString	typographicStyle;
+	};
+
+	void _Scan(const char* path, int32 depth)
+	{
+		DIR* directory = opendir(path);
+		if (directory == NULL)
+			return;
+		struct dirent* item;
+		while ((item = readdir(directory)) != NULL) {
+			const char* name = item->d_name;
+			if (name[0] == '.')
+				continue;
+			BString child(path);
+			child << "/" << name;
+			struct stat info;
+			if (stat(child.String(), &info) != 0)
+				continue;
+			if (S_ISDIR(info.st_mode)) {
+				if (depth < 4)
+					_Scan(child.String(), depth + 1);
+				continue;
+			}
+			BString file(name);
+			if (!file.IEndsWith(".ttf") && !file.IEndsWith(".otf")
+				&& !file.IEndsWith(".ttc") && !file.IEndsWith(".otc")) {
+				continue;
+			}
+			FontFile font;
+			if (!font.Open(child.String()))
+				continue;
+			for (int32 face = 0; face < font.CountFaces(); face++) {
+				if (!font.SelectFace(face))
+					continue;
+				entry* record = new entry;
+				record->path = child;
+				record->face = face;
+				MdBuffer text;
+				font.GetName(1, text);
+				record->family = text.String();
+				font.GetName(2, text);
+				record->style = text.String();
+				font.GetName(16, text);
+				record->typographicFamily = text.String();
+				font.GetName(17, text);
+				record->typographicStyle = text.String();
+				fEntries.AddItem(record);
+			}
+		}
+		closedir(directory);
+	}
+
+	bool	fScanned;
+	BList	fEntries;
+};
+
+
+// A font file embedded in the document, and the glyphs used from it: the
+// file's glyph number for each of the PDF font's glyphs (CIDs) in order.
+struct embedded_font {
+	BString		path;
+	int32		face;
+	FontFile	file;
+	pdf_font_info info;
+	BString		name;		// info.name
+	int32		font;		// in the PdfDocument, once a glyph is used
+	int32*		glyphs;
+	int32		count;
+	int32		capacity;
+};
+
+
 // Maps (style, character) to a glyph in the document, picking the font
 // that has the character.
 class PdfFonts {
 public:
-	PdfFonts(PdfDocument& document)
+	PdfFonts(PdfDocument& document, bool embed)
 		:
 		fDocument(document),
 		fSources(NULL),
 		fCount(0),
 		fCapacity(0),
-		fHasFallback(false)
+		fHasFallback(false),
+		fEmbed(embed)
 	{
+		for (int32 face = 0; face < kStyleCount * 2; face++) {
+			fEmbedded[face] = NULL;
+			fEmbeddedTried[face] = false;
+		}
 		for (int32 style = 0; style < kStyleCount; style++) {
 			BFont font((style & kStyleMono) != 0
 				? *be_fixed_font : *be_plain_font);
@@ -403,6 +552,11 @@ public:
 	~PdfFonts()
 	{
 		free(fSources);
+		for (int32 i = 0; i < fFiles.CountItems(); i++) {
+			embedded_font* item = (embedded_font*)fFiles.ItemAt(i);
+			free(item->glyphs);
+			delete item;
+		}
 	}
 
 	// Ascent and descent of the plain font, per point of size.
@@ -435,12 +589,34 @@ public:
 		if (!fByFace.Find(faceKey, glyph)) {
 			float escapement = 0;
 			fFaces[face].GetEscapements(utf8, 1, &escapement);
-			glyph = fDocument.AddGlyph(code, escapement * 1000);
+			double advance = escapement * 1000;
+
+			// From the font file when it has the character with the same
+			// advance app_server measured: then it is the same glyph.
+			bool outline = true;
+			embedded_font* file = _Embedded(face);
+			int32 fileGlyph = file != NULL ? file->file.GlyphFor(code) : 0;
+			if (fileGlyph > 0 && grow_array(file->glyphs, file->count,
+					file->capacity)) {
+				double fileAdvance = file->file.Advance(fileGlyph) * 1000.0
+					/ file->file.UnitsPerEm();
+				if (fabs(fileAdvance - advance) <= 2.0 && file->font < 0)
+					file->font = fDocument.AddFont(file->info);
+				if (fabs(fileAdvance - advance) <= 2.0 && file->font >= 0) {
+					glyph = fDocument.AddFontGlyph(file->font, code, advance);
+					file->glyphs[file->count++] = fileGlyph;
+					outline = false;
+				}
+			}
+			if (outline)
+				glyph = fDocument.AddGlyph(code, advance);
+
 			// Glyph i of the document is source i here: every glyph is
 			// added through this class.
 			if (grow_array(fSources, fCount, fCapacity)) {
 				fSources[fCount].face = face;
 				fSources[fCount].code = code;
+				fSources[fCount].outline = outline;
 				fCount++;
 			}
 			fByFace.Put(faceKey, glyph);
@@ -455,10 +631,32 @@ public:
 		return fDocument.GlyphAdvance(glyph) * size / 1000;
 	}
 
-	// Fetches the outlines of every glyph used and hands them to the
-	// document, a face at a time.
-	void Finish()
+	// Fetches the outlines of every glyph drawn as one and hands them to
+	// the document, a face at a time, and the font files cut down to the
+	// glyphs used. False when a font file could not be cut down after all.
+	bool Finish()
 	{
+		bool ok = true;
+		for (int32 i = 0; i < fFiles.CountItems(); i++) {
+			embedded_font* item = (embedded_font*)fFiles.ItemAt(i);
+			if (item->count == 0 || item->font < 0)
+				continue;
+			// Glyph 0 of the subset is the file's .notdef, then glyph i is
+			// the PDF font's CID i.
+			int* glyphs = new int[item->count + 1];
+			glyphs[0] = 0;
+			for (int32 k = 0; k < item->count; k++)
+				glyphs[k + 1] = item->glyphs[k];
+			MdBuffer program;
+			if (item->file.Subset(glyphs, item->count + 1, program)) {
+				fDocument.SetFontProgram(item->font, program.String(),
+					program.Length());
+			} else
+				ok = false;
+			delete[] glyphs;
+			item->file.Close();
+		}
+
 		for (int32 face = 0; face < kStyleCount * 2; face++) {
 			int32 start = 0;
 			while (start < fCount) {
@@ -470,7 +668,7 @@ public:
 				BString text;
 				int32 i = start;
 				for (; i < fCount && count < kShapesPerCall; i++) {
-					if (fSources[i].face != face)
+					if (fSources[i].face != face || !fSources[i].outline)
 						continue;
 					char utf8[5];
 					int length = encode_utf8(fSources[i].code, utf8);
@@ -499,6 +697,7 @@ public:
 				}
 			}
 		}
+		return ok;
 	}
 
 private:
@@ -577,6 +776,75 @@ private:
 		fHasFallback = true;
 	}
 
+	// The font file behind a face, when it can be embedded as it is: a
+	// static TrueType font, and the style asked for rather than one
+	// app_server makes bold or slanted itself.
+	embedded_font* _Embedded(int32 face)
+	{
+		if (!fEmbed)
+			return NULL;
+		if (fEmbeddedTried[face])
+			return fEmbedded[face];
+		fEmbeddedTried[face] = true;
+
+		font_family family;
+		font_style style;
+		fFaces[face].GetFamilyAndStyle(&family, &style);
+		BString path;
+		int32 index;
+		if (!fCatalog.Find(family, style, path, index))
+			return NULL;
+
+		for (int32 i = 0; i < fFiles.CountItems(); i++) {
+			embedded_font* item = (embedded_font*)fFiles.ItemAt(i);
+			if (item->path == path && item->face == index) {
+				fEmbedded[face] = item;
+				return item;
+			}
+		}
+
+		embedded_font* item = new embedded_font;
+		item->path = path;
+		item->face = index;
+		item->font = -1;
+		item->glyphs = NULL;
+		item->count = 0;
+		item->capacity = 0;
+		FontFile& file = item->file;
+		int32 styleBits = face % kStyleCount;
+		if (!file.Open(path.String()) || !file.SelectFace(index)
+			|| !file.HasTrueTypeOutlines() || file.IsVariable()
+			|| ((styleBits & kStyleBold) != 0 && !file.IsBold())
+			|| ((styleBits & kStyleItalic) != 0 && !file.IsItalic())) {
+			delete item;
+			return NULL;
+		}
+
+		MdBuffer name;
+		if (!file.GetName(6, name) || name.Length() == 0) {
+			BString made(family);
+			made << "-" << style;
+			made.RemoveAll(" ");
+			name.Append(made.String());
+		}
+		double scale = 1000.0 / file.UnitsPerEm();
+		item->name = name.String();
+		pdf_font_info& info = item->info;
+		info.name = item->name.String();
+		info.ascent = file.Ascender() * scale;
+		info.descent = file.Descender() * scale;
+		info.capHeight = file.CapHeight() * scale;
+		for (int32 i = 0; i < 4; i++)
+			info.bounds[i] = file.BoundingBox()[i] * scale;
+		info.italicAngle = file.ItalicAngle();
+		info.weight = file.Weight();
+		info.fixedPitch = file.IsFixedPitch();
+		info.italic = file.IsItalic();
+		fFiles.AddItem(item);
+		fEmbedded[face] = item;
+		return item;
+	}
+
 	PdfDocument&	fDocument;
 	BFont			fFaces[kStyleCount * 2];
 	GlyphMap		fByStyle;
@@ -584,12 +852,19 @@ private:
 	struct source {
 		int32	face;
 		uint32	code;
+		bool	outline;	// drawn from app_server's outline (Type 3)
 	};
+
+	FontCatalog		fCatalog;
+	BList			fFiles;
+	embedded_font*	fEmbedded[kStyleCount * 2];
+	bool			fEmbeddedTried[kStyleCount * 2];
 
 	source*			fSources;
 	int32			fCount;
 	int32			fCapacity;
 	bool			fHasFallback;
+	bool			fEmbed;
 	float			fAscent;
 	float			fDescent;
 };
@@ -1014,6 +1289,8 @@ public:
 		fCode(0),
 		fLink(0),
 		fTight(false),
+		fFirstPage(-1),
+		fFirstTop(0),
 		fInTable(false),
 		fTableHeader(false),
 		fTarget(&fText)
@@ -1100,6 +1377,7 @@ public:
 
 			case MD_HEADING:
 				fHeading = info.level;
+				fHeadingText = "";
 				_Space(kBaseSize * (info.level <= 2 ? 1.5f : 1.15f));
 				break;
 
@@ -1194,6 +1472,7 @@ public:
 				float size = _HeadingSize(fHeading);
 				// Keep a heading with at least two lines of what follows.
 				_FlushText(1.3f, kBaseSize * 1.5f * 2 + kBaseSize);
+				_MarkHeading();
 				if (fHeading <= 2) {
 					float y = fY + size * 0.15f;
 					_StrokeLine(_Left(), y, _Right(), y, 0.6f, kRuleInk);
@@ -1234,6 +1513,8 @@ public:
 
 	virtual void Text(const char* text, size_t length)
 	{
+		if (fHeading > 0 && !fInTable)
+			fHeadingText.Append(text, length);
 		pdf_run style = _Style();
 		if (!fCodeBlock) {
 			fTarget->Append(text, length, style, fFonts);
@@ -1261,6 +1542,17 @@ public:
 			case MD_LINK:
 				fLink++;
 				fUrl.SetTo(url != NULL ? url : "", urlLength);
+				// "#name" goes to the heading with that anchor, however the
+				// link spells it.
+				if (urlLength > 1 && url[0] == '#') {
+					BString decoded;
+					_DecodePercent(url + 1, urlLength - 1, decoded);
+					MdBuffer anchor;
+					md_heading_anchor(decoded.String(), decoded.Length(),
+						anchor);
+					fUrl = "#";
+					fUrl << anchor.String();
+				}
 				break;
 		}
 	}
@@ -1554,7 +1846,7 @@ private:
 				const pdf_char& first = text.Char(i);
 				const pdf_run& run = text.Run(first.run);
 				int32 font = first.glyph >= 0
-					? PdfDocument::GlyphFont(first.glyph) : -1;
+					? fDocument.GlyphResource(first.glyph) : -1;
 
 				// A segment: same run, and for text the same font.
 				int32 j = i;
@@ -1564,7 +1856,7 @@ private:
 					if (ch.run != first.run)
 						break;
 					if (pass == 1 && ch.glyph >= 0
-						&& PdfDocument::GlyphFont(ch.glyph) != font) {
+						&& fDocument.GlyphResource(ch.glyph) != font) {
 						break;
 					}
 					width += ch.advance;
@@ -1577,7 +1869,7 @@ private:
 						cursor + width + pad, baseline + run.size * 0.3f,
 						kCodePaper);
 				} else if (pass == 1 && font >= 0) {
-					c.Append("BT /T");
+					c.Append("BT /F");
 					c.AppendInt(font);
 					c.Append(' ');
 					pdf_number(c, run.size);
@@ -1589,12 +1881,8 @@ private:
 					c.Append(" Td <");
 					for (int32 k = i; k < j; k++) {
 						const pdf_char& ch = text.Char(k);
-						if (ch.glyph < 0)
-							continue;
-						char hex[4];
-						snprintf(hex, sizeof(hex), "%02X",
-							PdfDocument::GlyphCode(ch.glyph));
-						c.Append(hex);
+						if (ch.glyph >= 0)
+							fDocument.AppendGlyphCode(c, ch.glyph);
 					}
 					c.Append("> Tj ET\n");
 				} else if (pass == 2 && run.underline) {
@@ -1730,6 +2018,7 @@ private:
 	// Sets the collected text as a paragraph at the current indentation.
 	void _FlushText(float factor, float keep)
 	{
+		fFirstPage = -1;
 		if (fText.IsEmpty() && !fMarkerPending)
 			return;
 		float left = _Left();
@@ -1740,12 +2029,72 @@ private:
 			const pdf_line& line = fLines[i];
 			float height = line.size * factor;
 			float top = _Place(height, i == count - 1 ? keep : 0);
+			if (i == 0) {
+				fFirstPage = fPage;
+				fFirstTop = top;
+			}
 			_DrawQuoteBars(top, top + height);
 			if (fMarkerPending)
 				_DrawMarker(top, height, line.size);
 			_DrawLine(fText, line, left, top, height, fPage);
 		}
 		fText.Clear();
+	}
+
+	// The heading just set becomes a bookmark, and a destination under the
+	// anchor GitHub would give it ("-1", "-2" after repeats), for links.
+	void _MarkHeading()
+	{
+		if (fFirstPage < 0)
+			return;
+		BString title(fHeadingText);
+		title.ReplaceAll('\n', ' ');
+		title.Trim();
+		// A little above the heading, so it is not flush with the window.
+		float top = fFirstTop - kBaseSize;
+		if (top < 0)
+			top = 0;
+		if (title.Length() > 0)
+			fDocument.AddBookmark(fHeading, title.String(), fFirstPage,
+				_Y(top));
+
+		MdBuffer anchor;
+		md_heading_anchor(title.String(), title.Length(), anchor);
+		if (anchor.Length() == 0)
+			return;
+		BString unique(anchor.String());
+		for (int32 n = 1; fAnchors.HasString(unique); n++) {
+			unique = anchor.String();
+			unique << "-" << n;
+		}
+		fAnchors.Add(unique);
+		fDocument.AddDestination(unique.String(), fFirstPage, _Y(top));
+	}
+
+	static int _HexDigit(char c)
+	{
+		if (c >= '0' && c <= '9')
+			return c - '0';
+		if (c >= 'a' && c <= 'f')
+			return c - 'a' + 10;
+		if (c >= 'A' && c <= 'F')
+			return c - 'A' + 10;
+		return -1;
+	}
+
+	static void _DecodePercent(const char* text, size_t length, BString& out)
+	{
+		out = "";
+		for (size_t i = 0; i < length; i++) {
+			int high, low;
+			if (text[i] == '%' && i + 2 < length
+				&& (high = _HexDigit(text[i + 1])) >= 0
+				&& (low = _HexDigit(text[i + 2])) >= 0) {
+				out << (char)(high * 16 + low);
+				i += 2;
+			} else
+				out << text[i];
+		}
 	}
 
 	// A code block: shaded, lines kept as they are and wrapped only where
@@ -2046,6 +2395,10 @@ private:
 	int32				fLink;
 	BString				fUrl;
 	bool				fTight;
+	BString				fHeadingText;
+	BStringList			fAnchors;
+	int32				fFirstPage;	// where _FlushText put its first line
+	float				fFirstTop;
 
 	bool				fInTable;
 	bool				fTableHeader;
@@ -2062,21 +2415,27 @@ status_t
 pdf_export(const char* text, size_t length, const char* path,
 	const pdf_export_options& options)
 {
-	PdfDocument document;
-	document.SetPageSize(kPageWidth, kPageHeight);
-	document.SetTitle(options.title);
-	document.SetLanguage(options.language);
-
-	PdfFonts fonts(document);
-	{
-		PdfLayout layout(document, fonts, options);
-		md_parse(text, length, layout);
-		layout.Finish();
-	}
-	fonts.Finish();
-
+	// Should a font file turn out not to be one that can be cut down, the
+	// whole document is set again with every glyph as an outline.
 	MdBuffer data;
-	document.Write(data);
+	for (int attempt = 0; attempt < 2; attempt++) {
+		PdfDocument document;
+		document.SetPageSize(kPageWidth, kPageHeight);
+		document.SetTitle(options.title);
+		document.SetLanguage(options.language);
+
+		PdfFonts fonts(document, attempt == 0);
+		{
+			PdfLayout layout(document, fonts, options);
+			md_parse(text, length, layout);
+			layout.Finish();
+		}
+		if (!fonts.Finish() && attempt == 0)
+			continue;
+
+		document.Write(data);
+		break;
+	}
 
 	BFile file(path, B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
 	status_t status = file.InitCheck();

@@ -2419,6 +2419,60 @@ md_render_html(const char* text, size_t length,
 }
 
 
+// GitHub's rule: lower case, a hyphen for each space, punctuation and
+// symbols dropped, letters and digits of every script kept. Case is only
+// folded for ASCII and Latin-1, which covers what people type in anchors.
+void
+md_heading_anchor(const char* text, size_t length, MdBuffer& out)
+{
+	out.Clear();
+	const unsigned char* p = (const unsigned char*)text;
+	size_t i = 0;
+	while (i < length) {
+		unsigned int c = p[i];
+		size_t start = i;
+		int extra = c >= 0xf0 ? 3 : c >= 0xe0 ? 2 : c >= 0xc0 ? 1 : 0;
+		if (c >= 0x80 && extra == 0) {
+			i++;
+			continue;
+		}
+		if (extra > 0)
+			c &= 0x3f >> extra;
+		i++;
+		for (int k = 0; k < extra && i < length; k++, i++)
+			c = (c << 6) | (p[i] & 0x3f);
+
+		if (c < 0x80) {
+			if (c >= 'A' && c <= 'Z')
+				out.Append((char)(c + 32));
+			else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+				|| c == '-' || c == '_') {
+				out.Append((char)c);
+			} else if (c == ' ' || c == '\t')
+				out.Append('-');
+			continue;
+		}
+		if (c >= 0xc0 && c <= 0xde && c != 0xd7) {
+			c += 0x20;
+			out.Append((char)(0xc0 | (c >> 6)));
+			out.Append((char)(0x80 | (c & 0x3f)));
+			continue;
+		}
+		bool punctuation = (c >= 0xa0 && c <= 0xbf && c != 0xaa && c != 0xb5
+				&& c != 0xba)
+			|| c == 0xd7 || c == 0xf7
+			|| (c >= 0x2000 && c <= 0x206f)		// general punctuation
+			|| (c >= 0x3000 && c <= 0x303f && (c < 0x3005 || c > 0x3007))
+			|| (c >= 0xff01 && c <= 0xff0f) || (c >= 0xff1a && c <= 0xff20)
+			|| (c >= 0xff3b && c <= 0xff40) || (c >= 0xff5b && c <= 0xff65);
+		if (c == 0x3000)
+			out.Append('-');
+		else if (!punctuation)
+			out.Append(text + start, i - start);
+	}
+}
+
+
 const char*
 md_guess_language(const char* text, size_t length)
 {

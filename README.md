@@ -79,7 +79,11 @@ CommonMark plus GitHub's tables and task lists: headings, emphasis, code spans a
 
 **File → Export as PDF…** sets the document on A4 pages (20 mm margins, page numbers at the foot) and saves a PDF that needs nothing else to be read: headings, paragraphs, nested and numbered lists, task lists, quotes, code blocks, tables (with the header row repeated on each page they run onto), rules, local images and clickable links. The page is always light, whichever theme the editor is in.
 
-Haiku has no PDF library, and RenkuOS ships no "PDF Writer" printer driver to print into (its printer add-ons are PostScript, PCL, LIPS, Gutenprint and Preview), so R Markdown lays the pages out itself and writes the file with a small PDF writer of its own (`PdfWriter.cpp`, no libraries). The text is set in your plain and fixed fonts; characters they lack, such as Hangul or kana, come from a font on the system that has them (Noto Sans CJK on a stock system). The glyphs are embedded as outlines, only those the document uses, so Korean, Japanese and Chinese print the same everywhere, and the text can still be searched and copied out of the PDF.
+- **Real text.** The text is set in your plain and fixed fonts; characters they lack, such as Hangul or kana, come from a font on the system that has them (Noto Sans CJK on a stock system). A TrueType font is embedded as itself, cut down to the glyphs the document uses, so the PDF stays small and the text is drawn by the reader's own font engine. Fonts that cannot be embedded that way (CFF and variable fonts, like the stock Noto Sans CJK, or a bold or italic app_server makes up) are embedded as outlines instead. Either way the text can be selected, searched and copied out, Korean and Japanese included.
+- **Bookmarks.** Every heading becomes a bookmark, nested by level, and the reader opens with them shown.
+- **Links.** Web links open in the browser. A link to `#anchor` goes to the heading with that anchor, as GitHub makes them: `[Install](#install)`, `[설치](#설치)`.
+
+Haiku has no PDF library, and RenkuOS ships no "PDF Writer" printer driver to print into (its printer add-ons are PostScript, PCL, LIPS, Gutenprint and Preview), so R Markdown lays the pages out itself and writes the file with a small PDF writer of its own (`PdfWriter.cpp`, and `FontFile.cpp` for the fonts; no libraries).
 
 ## Building
 
@@ -89,7 +93,7 @@ tools/cross-build.sh x86      # cross builds in local RenkuOS build containers
 tools/make-hpkg.sh x86        # and the package from them
 ```
 
-The converter (`MarkdownHtml.cpp`) and the PDF writer (`PdfWriter.cpp`) are plain C++98 without the Haiku kits, which is what lets them be tested anywhere; `tools/cross-build.sh gcc2` checks that everything still builds with the gcc 2.95 of a 32-bit Haiku.
+The converter (`MarkdownHtml.cpp`), the PDF writer (`PdfWriter.cpp`) and the font reader (`FontFile.cpp`) are plain C++98 without the Haiku kits, which is what lets them be tested anywhere; `tools/cross-build.sh gcc2` checks that everything still builds with the gcc 2.95 of a 32-bit Haiku.
 
 ## License
 

@@ -79,7 +79,11 @@ CommonMark와 GitHub의 표·할 일 목록을 지원합니다. 제목, 강조, 
 
 **파일 → PDF로 내보내기...**는 문서를 A4 쪽(여백 20mm, 아래쪽에 쪽 번호)으로 짜서, 다른 것 없이 그대로 읽히는 PDF로 저장합니다. 제목, 문단, 중첩·번호 목록, 할 일 목록, 인용, 코드 블록, 표(쪽이 넘어가면 머리 행을 다시 찍습니다), 구분선, 로컬 이미지, 누를 수 있는 링크가 들어갑니다. 편집기가 다크 모드여도 PDF는 늘 밝은 바탕입니다.
 
-Haiku에는 PDF 라이브러리가 없고, RenkuOS에는 인쇄해 넣을 "PDF Writer" 프린터 드라이버도 들어 있지 않습니다(프린터 애드온은 PostScript, PCL, LIPS, Gutenprint, Preview뿐입니다). 그래서 R Markdown이 쪽을 직접 짜고, 라이브러리 없이 자체 PDF 작성기(`PdfWriter.cpp`)로 파일을 씁니다. 본문은 시스템의 기본 글꼴과 고정폭 글꼴로 짜고, 그 글꼴에 없는 한글·가나 같은 글자는 시스템에서 그 글자를 가진 글꼴(기본 설치에서는 Noto Sans CJK)에서 가져옵니다. 문서에 쓰인 글자의 윤곽선만 PDF에 넣으므로 한국어·일본어·중국어가 어디서나 똑같이 보이고, PDF 안의 글자를 검색하거나 복사할 수도 있습니다.
+- **진짜 글자.** 본문은 시스템의 기본 글꼴과 고정폭 글꼴로 짜고, 그 글꼴에 없는 한글·가나 같은 글자는 시스템에서 그 글자를 가진 글꼴(기본 설치에서는 Noto Sans CJK)에서 가져옵니다. TrueType 글꼴은 문서에 쓰인 글리프만 남겨 글꼴 그대로 넣으므로 PDF가 작고, 글자는 PDF 뷰어의 글꼴 엔진이 그립니다. 그렇게 넣을 수 없는 글꼴(기본 설치의 Noto Sans CJK 같은 CFF·가변 글꼴, app_server가 만들어 낸 굵은꼴·기울임꼴)은 윤곽선으로 넣습니다. 어느 쪽이든 한국어·일본어를 포함해 글자를 선택하고 검색하고 복사할 수 있습니다.
+- **책갈피.** 모든 제목이 수준별로 중첩된 책갈피가 되고, PDF를 열면 책갈피가 함께 보입니다.
+- **링크.** 웹 링크는 브라우저에서 열립니다. `#앵커` 링크는 GitHub와 같은 규칙으로 만든 앵커의 제목으로 이동합니다: `[Install](#install)`, `[설치](#설치)`.
+
+Haiku에는 PDF 라이브러리가 없고, RenkuOS에는 인쇄해 넣을 "PDF Writer" 프린터 드라이버도 들어 있지 않습니다(프린터 애드온은 PostScript, PCL, LIPS, Gutenprint, Preview뿐입니다). 그래서 R Markdown이 쪽을 직접 짜고, 라이브러리 없이 자체 PDF 작성기(`PdfWriter.cpp`, 글꼴은 `FontFile.cpp`)로 파일을 씁니다.
 
 ## 빌드
 
@@ -89,7 +93,7 @@ tools/cross-build.sh x86      # 로컬 RenkuOS 빌드 컨테이너에서 크로�
 tools/make-hpkg.sh x86        # 그 결과로 패키지 만들기
 ```
 
-변환기(`MarkdownHtml.cpp`)와 PDF 작성기(`PdfWriter.cpp`)는 Haiku 키트를 쓰지 않는 순수 C++98이라 어디서나 테스트할 수 있습니다. `tools/cross-build.sh gcc2`로 32비트 Haiku의 gcc 2.95에서도 빌드되는지 확인합니다.
+변환기(`MarkdownHtml.cpp`), PDF 작성기(`PdfWriter.cpp`), 글꼴 읽기(`FontFile.cpp`)는 Haiku 키트를 쓰지 않는 순수 C++98이라 어디서나 테스트할 수 있습니다. `tools/cross-build.sh gcc2`로 32비트 Haiku의 gcc 2.95에서도 빌드되는지 확인합니다.
 
 ## 라이선스
 

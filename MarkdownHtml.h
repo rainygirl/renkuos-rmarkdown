@@ -164,6 +164,10 @@ void md_render_html(const char* text, size_t length,
 // page's lang attribute decides which CJK glyph forms a browser picks.
 const char* md_guess_language(const char* text, size_t length);
 
+// The anchor GitHub gives a heading with this text, as in "#getting-started"
+// (without the '#'). Duplicates are for the caller to number.
+void md_heading_anchor(const char* text, size_t length, MdBuffer& out);
+
 // Whether a header line and the line after it open a GitHub table; the
 // editor uses this to style the same rows the export turns into a table.
 bool md_is_table_start(const char* header, size_t headerLength,

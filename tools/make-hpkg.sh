@@ -67,7 +67,7 @@ name			$NAME
 version			$VERSION
 architecture	$PKGARCH
 summary			"A Markdown editor that styles the text in place"
-description		"R Markdown is a Markdown editor for Haiku that styles the text as you type without hiding the syntax characters, so the document stays readable as plain text. Tables are set in columns and image links show a thumbnail beside the line. A preview window follows the text as you type, and a document can be exported as a self-contained HTML page, with its images linked or embedded, or opened in the web browser. It can also be saved as an A4 PDF with its fonts embedded, Korean included. English and Korean."
+description		"R Markdown is a Markdown editor for Haiku that styles the text as you type without hiding the syntax characters, so the document stays readable as plain text. Tables are set in columns and image links show a thumbnail beside the line. A preview window follows the text as you type, and a document can be exported as a self-contained HTML page, with its images linked or embedded, or opened in the web browser. It can also be saved as an A4 PDF with its fonts embedded, Korean included, as text that can be searched and copied, with bookmarks from the headings and clickable links. English and Korean."
 vendor			"RENKU"
 packager		"RENKU <renku@localhost>"
 copyrights		{ "2026 rainygirl" }

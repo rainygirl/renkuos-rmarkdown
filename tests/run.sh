@@ -16,5 +16,5 @@ ${CXX:-c++} -std=c++98 -pedantic -Wall -Wextra -Wno-long-long -O1 \
 
 ${CXX:-c++} -std=c++98 -pedantic -Wall -Wextra -Wno-long-long -O1 \
 	-o "$OUT.pdf" "$HERE/tests/pdf_tests.cpp" "$HERE/PdfWriter.cpp" \
-	"$HERE/MarkdownHtml.cpp"
+	"$HERE/FontFile.cpp" "$HERE/MarkdownHtml.cpp"
 "$OUT.pdf"
