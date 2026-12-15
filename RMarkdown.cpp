@@ -25,6 +25,7 @@
 #include <Input.h>
 #include <Autolock.h>
 #include <Bitmap.h>
+#include <Deskbar.h>
 #include <Directory.h>
 #include <Application.h>
 #include <Entry.h>
@@ -181,6 +182,19 @@ enum style_id {
 	kStyleTableBold,
 	kStyleTableItalic,
 	kStyleTableLink,
+	// East Asian wide characters in a table row: the fixed font at the size
+	// that makes one exactly two columns wide (see build_styles), so a
+	// table lined up by counting columns stays lined up.
+	kStyleTableWide,
+	kStyleTableWideBold,
+	// Emphasis and markers inside a heading, at the heading's size: italic
+	// (bold, as headings are) and the dimmed marker colour.
+	kStyleHeading1Italic,
+	kStyleHeading2Italic,
+	kStyleHeading3Italic,
+	kStyleHeading1Marker,
+	kStyleHeading2Marker,
+	kStyleHeading3Marker,
 	kStyleCount
 };
 
@@ -334,6 +348,35 @@ build_styles()
 
 	sStyles[kStyleTableLink].font = fixed;
 	sStyles[kStyleTableLink].color = colors.link;
+
+	// The fixed font's CJK glyphs come from a fallback font and are not two
+	// of its columns wide (1em against 2 x 0.6em in Noto Sans Mono); scaled
+	// by the measured ratio they are.
+	BFont wide(fixed);
+	float column = fixed.StringWidth("M");
+	float glyph = fixed.StringWidth("\xea\xb0\x80");	// U+AC00 HANGUL GA
+	if (column > 0 && glyph > 0)
+		wide.SetSize(fixed.Size() * 2.0f * column / glyph);
+	sStyles[kStyleTableWide].font = wide;
+	sStyles[kStyleTableWide].color = colors.ink;
+	BFont wideBold(wide);
+	wideBold.SetFace(B_BOLD_FACE);
+	sStyles[kStyleTableWideBold].font = wideBold;
+	sStyles[kStyleTableWideBold].color = colors.ink;
+
+	static const float kHeadingSizes[3] = { 1.7f, 1.4f, 1.18f };
+	for (int32 level = 0; level < 3; level++) {
+		BFont italicHeading(plain);
+		italicHeading.SetFace(B_BOLD_FACE | B_ITALIC_FACE);
+		italicHeading.SetSize(sBaseSize * kHeadingSizes[level]);
+		sStyles[kStyleHeading1Italic + level].font = italicHeading;
+		sStyles[kStyleHeading1Italic + level].color = colors.ink;
+		BFont markerHeading(plain);
+		markerHeading.SetFace(B_BOLD_FACE);
+		markerHeading.SetSize(sBaseSize * kHeadingSizes[level]);
+		sStyles[kStyleHeading1Marker + level].font = markerHeading;
+		sStyles[kStyleHeading1Marker + level].color = colors.dim;
+	}
 }
 
 
@@ -740,6 +783,59 @@ table_style(uint8 style)
 }
 
 
+// The code point of the UTF-8 character at text[i]; its length in *length.
+static uint32
+utf8_char(const char* text, int32 i, int32 end, int32* length)
+{
+	uint8 c = (uint8)text[i];
+	int32 n = c < 0x80 ? 1 : c < 0xe0 ? 2 : c < 0xf0 ? 3 : 4;
+	if (i + n > end)
+		n = end - i;
+	uint32 code = n == 1 ? c : n == 2 ? (c & 0x1f) : n == 3 ? (c & 0x0f) : (c & 0x07);
+	for (int32 k = 1; k < n; k++)
+		code = (code << 6) | ((uint8)text[i + k] & 0x3f);
+	*length = n < 1 ? 1 : n;
+	return code;
+}
+
+
+// East Asian Wide and Fullwidth characters (Unicode's EastAsianWidth W and
+// F, the common blocks): two columns in a terminal, and in a table row here.
+static bool
+is_wide_char(uint32 c)
+{
+	return (c >= 0x1100 && c <= 0x115f) || (c >= 0x2e80 && c <= 0x303e)
+		|| (c >= 0x3041 && c <= 0x33ff) || (c >= 0x3400 && c <= 0x4dbf)
+		|| (c >= 0x4e00 && c <= 0x9fff) || (c >= 0xa000 && c <= 0xa4cf)
+		|| (c >= 0xa960 && c <= 0xa97f) || (c >= 0xac00 && c <= 0xd7a3)
+		|| (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe4f)
+		|| (c >= 0xff00 && c <= 0xff60) || (c >= 0xffe0 && c <= 0xffe6)
+		|| (c >= 0x20000 && c <= 0x3fffd);
+}
+
+
+// A heading's own style for what style_inline found inside it.
+static uint8
+heading_inline_style(uint8 style, uint8 heading)
+{
+	int32 level = heading - kStyleHeading1;
+	switch (style) {
+		case kStyleItalic:
+		case kStyleBoldItalic:
+			return kStyleHeading1Italic + level;
+		case kStyleMarker:
+		case kStyleBullet:
+			return kStyleHeading1Marker + level;
+		case kStyleCode:
+		case kStyleLink:
+		case kStyleImage:
+			return style;
+		default:
+			return heading;
+	}
+}
+
+
 // Styles the inline spans of one line from offset on: code, emphasis,
 // links, images, backslash escapes. Works on the remainder of the line, so a
 // bold run inside a list item or a quote is styled the same way it would be
@@ -1037,6 +1133,16 @@ parse_markdown(const char* text, int32 length, uint8* styles, BList* images)
 					}
 					styles[line + i] = style;
 				}
+				for (int32 i = 0; i < lineLength;) {
+					int32 size;
+					uint32 c = utf8_char(start, i, lineLength, &size);
+					if (is_wide_char(c)) {
+						uint8 wide = styles[line + i] == kStyleTableBold
+							? kStyleTableWideBold : kStyleTableWide;
+						memset(styles + line + i, wide, size);
+					}
+					i += size;
+				}
 			}
 			tableRow++;
 			line = end + 1;
@@ -1047,8 +1153,10 @@ parse_markdown(const char* text, int32 length, uint8* styles, BList* images)
 		if (hasNext && is_plain_line(start, lineLength)) {
 			int32 level = setext_level(text + next, nextEnd - next);
 			if (level != 0) {
-				memset(styles + line,
-					level == 1 ? kStyleHeading1 : kStyleHeading2, lineLength);
+				uint8 heading = level == 1 ? kStyleHeading1 : kStyleHeading2;
+				style_inline(text, line, lineLength, 0, styles, images);
+				for (int32 i = 0; i < lineLength; i++)
+					styles[line + i] = heading_inline_style(styles[line + i], heading);
 				underline = true;
 				line = end + 1;
 				continue;
@@ -1070,8 +1178,29 @@ parse_markdown(const char* text, int32 length, uint8* styles, BList* images)
 					headingStyle = kStyleHeading3;
 
 				memset(styles + line, kStyleMarker, hashes + 1);
-				memset(styles + line + hashes + 1, headingStyle,
-					lineLength - hashes - 1);
+				// A closing sequence ("## Title ##") is a marker too: a run
+				// of '#' at the end, after a space, then only spaces.
+				int32 contentEnd = lineLength;
+				while (contentEnd > hashes + 1 && start[contentEnd - 1] == ' ')
+					contentEnd--;
+				int32 close = contentEnd;
+				while (close > hashes + 1 && start[close - 1] == '#')
+					close--;
+				if (close < contentEnd
+					&& (close == hashes + 1 || start[close - 1] == ' ')) {
+					int32 markerStart = close;
+					while (markerStart > hashes + 1 && start[markerStart - 1] == ' ')
+						markerStart--;
+					memset(styles + line + markerStart, kStyleMarker,
+						lineLength - markerStart);
+					contentEnd = markerStart;
+				}
+				// Emphasis, code and links inside the heading text.
+				style_inline(text, line, contentEnd, hashes + 1, styles, images);
+				for (int32 i = hashes + 1; i < contentEnd; i++) {
+					styles[line + i] = heading_inline_style(styles[line + i],
+						headingStyle);
+				}
 				line = end + 1;
 				continue;
 			}
@@ -2663,6 +2792,7 @@ private:
 			void			_TogglePreview();
 			void			_UpdatePreview();
 			float			_ScrollFraction();
+			BRect			_PreviewFrame();
 
 			MarkdownView*	fText;
 			BView*			fFooter;
@@ -3080,6 +3210,95 @@ EditorWindow::_PreviewInBrowser()
 }
 
 
+// The part of the screen windows should use: the screen less the Deskbar.
+// A Deskbar along the top or bottom takes its height off; one in a corner
+// (or along a side) takes its width off that side, so nothing is placed
+// under it.
+static BRect
+usable_screen_frame(BWindow* window)
+{
+	BRect screen = BScreen(window).Frame();
+	BDeskbar deskbar;
+	BRect bar = deskbar.Frame();
+	if (!bar.IsValid() || !bar.Intersects(screen))
+		return screen;
+	switch (deskbar.Location()) {
+		case B_DESKBAR_TOP:
+			screen.top = bar.bottom + 1;
+			break;
+		case B_DESKBAR_BOTTOM:
+			screen.bottom = bar.top - 1;
+			break;
+		case B_DESKBAR_LEFT_TOP:
+		case B_DESKBAR_LEFT_BOTTOM:
+			screen.left = bar.right + 1;
+			break;
+		case B_DESKBAR_RIGHT_TOP:
+		case B_DESKBAR_RIGHT_BOTTOM:
+		default:
+			screen.right = bar.left - 1;
+			break;
+	}
+	return screen;
+}
+
+
+// Where the preview opens: beside the editor (right, else left) when the
+// usable part of the screen has room for a reasonable width there, else over
+// the editor's right side; never under the Deskbar or off the screen.
+BRect
+EditorWindow::_PreviewFrame()
+{
+	BRect frame = Frame();
+	BRect decorated = DecoratorFrame();
+	BRect usable = usable_screen_frame(this);
+	// The window border and tab around the content frame, the same for the
+	// preview as for this window.
+	float borderLeft = frame.left - decorated.left;
+	float borderTop = frame.top - decorated.top;
+	float borderRight = decorated.right - frame.right;
+	float borderBottom = decorated.bottom - frame.bottom;
+	const float gap = 8;
+	const float minWidth = 320;
+	float wanted = floorf(frame.Width() * 0.8f);
+
+	BRect preview(frame);
+	float roomRight = usable.right - borderRight - (decorated.right + gap + borderLeft);
+	float roomLeft = (decorated.left - gap - borderRight) - (usable.left + borderLeft);
+	if (roomRight >= minWidth || (roomRight >= roomLeft && roomRight >= wanted)) {
+		preview.left = decorated.right + gap + borderLeft;
+		preview.right = preview.left + (roomRight < wanted ? roomRight : wanted);
+	} else if (roomLeft >= minWidth) {
+		preview.right = decorated.left - gap - borderRight;
+		preview.left = preview.right - (roomLeft < wanted ? roomLeft : wanted);
+	} else {
+		// No room beside it: over its right side, a little lower so both
+		// tabs show.
+		float width = wanted;
+		float most = usable.Width() - borderLeft - borderRight;
+		if (width > most)
+			width = most;
+		preview.right = usable.right - borderRight;
+		if (preview.right > frame.right)
+			preview.right = frame.right;
+		preview.left = preview.right - width;
+		if (preview.left < usable.left + borderLeft) {
+			preview.left = usable.left + borderLeft;
+			preview.right = preview.left + width;
+		}
+		preview.OffsetBy(0, 30);
+	}
+	// Inside the usable frame vertically too.
+	if (preview.bottom > usable.bottom - borderBottom)
+		preview.bottom = usable.bottom - borderBottom;
+	if (preview.top < usable.top + borderTop)
+		preview.top = usable.top + borderTop;
+	if (preview.Height() < 100)
+		preview.bottom = preview.top + 100;
+	return preview;
+}
+
+
 float
 EditorWindow::_ScrollFraction()
 {
@@ -3096,19 +3315,7 @@ void
 EditorWindow::_TogglePreview()
 {
 	if (fPreview == NULL) {
-		// Beside the editor when the screen has room for it, over its right
-		// half otherwise.
-		BRect frame = Frame();
-		BRect screen = BScreen(this).Frame();
-		BRect previewFrame(frame.right + 10, frame.top,
-			frame.right + 10 + frame.Width() * 0.8f, frame.bottom);
-		if (previewFrame.right > screen.right - 4) {
-			previewFrame.OffsetTo(screen.right - 4 - previewFrame.Width(),
-				frame.top + 30);
-		}
-		if (previewFrame.left < screen.left + 4)
-			previewFrame.left = screen.left + 4;
-		fPreview = new PreviewWindow(previewFrame, BMessenger(this));
+		fPreview = new PreviewWindow(_PreviewFrame(), BMessenger(this));
 	}
 
 	if (fPreviewShown) {

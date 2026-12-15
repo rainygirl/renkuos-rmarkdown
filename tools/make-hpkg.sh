@@ -89,7 +89,11 @@ INFO
 docker exec "$CONTAINER" mkdir -p "$REMOTE/root"
 COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -cf - -C "$D" . \
 	| docker exec -i "$CONTAINER" tar xf - --no-same-owner -C "$REMOTE/root"
+# arm64 packages are zlib-compressed: the arm64 kernel once had trouble
+# with zstd heaps. The others keep the tool's default (zstd).
+COMPRESSION=
+[ "$PKGARCH" = arm64 ] && COMPRESSION="-z zlib"
 docker exec "$CONTAINER" sh -c \
-	"cd '$REMOTE/root' && '$PACKAGE_TOOL' create -q '../$FILE'"
+	"cd '$REMOTE/root' && '$PACKAGE_TOOL' create -q $COMPRESSION '../$FILE'"
 docker cp "$CONTAINER:$REMOTE/$FILE" "$HERE/dist/$FILE"
 echo "$HERE/dist/$FILE"
